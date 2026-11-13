@@ -106,14 +106,98 @@ CI will fail a pull request if backtest recall or citation precision drops by mo
 
 ## Roadmap
 
-- [ ] Weeks 1–2: NHTSA ingestion (complaints + recalls), schema, as-of query layer, pgvector
-- [ ] Weeks 3–4: enrichment: classifier baseline and fine-tune, GLiNER, embeddings, clustering
-- [ ] Weeks 5–6: Chronos forecasting, anomaly scoring, **backtest harness (first headline number)**
-- [ ] Weeks 7–8: LangGraph investigation graph, hybrid retrieval + reranker, ColQwen2 over recall PDFs
-- [ ] Week 9: brief writer with citations, human review queue, Langfuse
-- [ ] Week 10: full eval suite, judge calibration, CI gate, skeptic ablation
-- [ ] Week 11: openFDA as a second domain, CPSC image path (optional)
-- [ ] Week 12: dashboard, deploy, demo video, blog post on the backtest
+Each phase ends with a **Done when** check. A phase is finished only when that check passes, not when the code is written.
+
+### Weeks 1–2: data foundation (NHTSA ingestion, schema, as-of layer)
+
+- [ ] `docker-compose.yml` with Postgres 16 + pgvector, and `.env.example` with `EARLYRECALL_*` settings (pydantic-settings)
+- [ ] Alembic migrations for the core tables:
+  - `complaints`: NHTSA id, make / model / model year, component, free-text description, failure date, **date NHTSA received it**, crash / fire / injury / death flags
+  - `recalls`: campaign number, affected vehicles, component, summary, **report date**
+  - `ingest_runs`: source, watermark, rows added, status (so every load can be audited)
+- [ ] One-time history backfill from the NHTSA flat files (complaints and recalls), loaded with `COPY` for speed
+- [ ] Daily ingest from the NHTSA APIs, starting from the last watermark:
+  - upsert on the NHTSA id, so re-running the same day adds no duplicates
+  - retry with backoff on HTTP 429 and 5xx (httpx)
+- [ ] **As-of query layer:** every read takes `as_of` and filters on the date NHTSA *received* the complaint, never the failure date (a complaint can describe a failure from years earlier but only becomes visible once it is filed)
+- [ ] `earlyrecall ingest --source nhtsa [--backfill]` command
+- [ ] Tests: the upsert is idempotent, the watermark moves forward, and an `as_of` query never returns a row received after `as_of`
+
+**Done when:** `docker compose up -d && uv run earlyrecall ingest --backfill` loads the full complaint history, a second run adds 0 rows, and the leakage test passes.
+
+### Weeks 3–4: enrichment (classify, extract, embed, cluster)
+
+- [ ] **Classification baseline:** zero-shot (bart-mnli) and a prompted Qwen3-8B, scored against the NHTSA `components` field as labels
+- [ ] **Fine-tuned ModernBERT** component + severity classifier. Time-based split (train on older years, test on newer), tracked in MLflow
+- [ ] Cost table: macro-F1 and $ / GPU-seconds per 1k complaints for zero-shot vs fine-tuned vs LLM
+- [ ] **GLiNER** extraction of component, failure mode, injury and conditions (speed, weather). Hand-label ~300 complaints for span F1
+- [ ] **bge-m3 embeddings** stored in pgvector, plus a `tsvector` column for keyword search
+- [ ] **Clustering:** HDBSCAN over embeddings within each make / model / component group, so each cluster is a candidate defect. Each cluster gets a short label made from its top terms
+- [ ] Enrichment runs as a batch job that only processes new rows
+
+**Done when:** every complaint has a component label, extracted entities and an embedding, and the classifier cost table is filled in with measured numbers.
+
+### Weeks 5–6: forecasting, anomaly scoring, backtest (first headline number)
+
+- [ ] Weekly complaint counts per cluster, built from the as-of layer
+- [ ] **Forecast** each cluster's expected volume: a seasonal-naive baseline first, then Chronos-Bolt (zero-shot)
+- [ ] **Anomaly score:** how far the actual count is above the forecast's upper quantile, scaled by the size of the cluster, so a jump from 2 to 4 complaints doesn't count as a signal. Score above the threshold → signal
+- [ ] **Backtest harness:** step weekly through 2019–2024. Each week, rebuild clusters and forecasts using only data up to that week, and record the signals
+- [ ] **Match signals to recalls:** the same make / model / model year and component, with the signal raised before the recall's report date
+- [ ] Report: recall@N, median lead time in weeks, false alarms per week, and Chronos vs baseline
+- [ ] A fixed list of well-documented recalls (airbags, brakes, fuel pumps) as a sanity set
+
+**Done when:** `uv run earlyrecall backtest` writes a report to `evals/reports/` with the headline numbers, and those numbers go into the Evaluation table.
+
+### Weeks 7–8: investigation agents and retrieval
+
+- [ ] vLLM serving Qwen3-32B (AWQ) behind its OpenAI-compatible API, with JSON-schema guided decoding for structured outputs
+- [ ] **Hybrid retrieval** over complaints (`tsvector` keyword + pgvector, merged with reciprocal rank fusion), then bge-reranker-v2
+- [ ] Download recall and service-bulletin PDFs and index them page by page with **ColQwen2**
+- [ ] Retrieval eval: nDCG@10 and Recall@20, with and without the reranker and ColQwen2, using recall-to-complaint links as labels
+- [ ] **LangGraph graph**, one run per signal:
+  - **Triage:** is the signal real, and is it a duplicate of an open one?
+  - **Evidence:** pull the most relevant complaints for the cluster
+  - **Precedent:** find similar past recalls and bulletins
+  - **Skeptic:** look for innocent explanations (a news story that set off a wave of filings, a change in which model years are on the road, a change in how NHTSA labels the component)
+- [ ] Every agent call stays inside the signal's `as_of` date
+
+**Done when:** one signal from the backtest runs through the whole graph and returns structured outputs from all four agents.
+
+### Week 9: brief writer, review queue, observability
+
+- [ ] **Brief writer:** a fixed brief layout (summary, affected vehicles, evidence, precedent, the skeptic's counter-arguments, confidence)
+- [ ] Citations enforced: every claim must cite a retrieved complaint or recall id, and a brief that cites anything else is rejected and regenerated
+- [ ] **Human review queue:** approve or reject with a reason, saved as feedback rows for later evals
+- [ ] **Langfuse** self-hosted: traces for each graph run, prompt versions, GPU-seconds and $ per brief
+
+**Done when:** a flagged signal produces a brief in which every citation resolves to a real complaint or recall, and its full trace is visible in Langfuse.
+
+### Week 10: full eval suite and CI gate
+
+- [ ] Hand-label ~50 briefs for citation precision and faithfulness
+- [ ] **LLM judge** from a different model family than the writer, checked against those labels (report Cohen's κ)
+- [ ] **Skeptic ablation:** the backtest with and without the skeptic agent, comparing false alarms per week and recall
+- [ ] Ops numbers from Langfuse: p95 latency and $ per brief
+- [ ] **GitHub Actions eval gate:** runs against Qwen3-8B on a cached test set, and fails the PR if backtest recall or citation precision drops by more than 2 points against `main`
+
+**Done when:** every row in the Evaluation table has a measured number, and a deliberately worse prompt makes CI fail.
+
+### Week 11: second domain (optional, cut first if time runs short)
+
+- [ ] **openFDA** device and drug adverse events through the same ingest → enrich → signal pipeline, with enforcement reports as the answer key
+- [ ] **CPSC** SaferProducts complaints, with photos read by Qwen2.5-VL / OWLv2 and added to the evidence
+
+**Done when:** the backtest runs on openFDA data without changes to the pipeline code, only a new source adapter.
+
+### Week 12: ship
+
+- [ ] React signal dashboard over FastAPI: list of signals, the brief, and clickable citations (reusing the citation components from `regrag/web`)
+- [ ] One-command deploy (Fly.io or Railway) with the GPU models on Modal or RunPod
+- [ ] README: architecture, final eval tables, cost per brief
+- [ ] 3-minute demo video, and a blog post on the leakage-free backtest
+
+**Done when:** a live URL shows a real signal with its brief, and every claim on the page links to a complaint or recall.
 
 ## License
 
