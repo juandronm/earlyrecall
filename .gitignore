@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+*.egg-info/
+
+# Tooling caches
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Secrets & local config
+.env
+.env.*
+!.env.example
+
+# Data pulled from the APIs (re-creatable with the ingest commands)
+data/raw/
+data/cache/
+
+# Model weights, checkpoints, experiment tracking
+models/
+*.safetensors
+*.pt
+*.bin
+mlruns/
+
+# Generated eval / backtest output
+evals/reports/
+
+# Web UI
+web/node_modules/
+web/dist/
+
+# LangGraph dev server state
+.langgraph_api/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
