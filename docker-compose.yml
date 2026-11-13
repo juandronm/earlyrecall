@@ -1,0 +1,19 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: earlyrecall
+      POSTGRES_PASSWORD: earlyrecall
+      POSTGRES_DB: earlyrecall
+    ports:
+      - "127.0.0.1:${EARLYRECALL_DB_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U earlyrecall -d earlyrecall"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
