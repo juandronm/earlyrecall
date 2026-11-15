@@ -18,7 +18,8 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     if args.command == "ingest":
-        from earlyrecall.ingest.nhtsa import ingest_nhtsa  # here: nhtsa imports this package
+        # imported here, so --version skips loading psycopg/httpx (~0.5 s)
+        from earlyrecall.ingest.nhtsa import ingest_nhtsa
 
         ingest_nhtsa(backfill=args.backfill)
     else:
