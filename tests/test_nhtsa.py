@@ -1,12 +1,20 @@
+import contextlib
+import time
+import zipfile
+from collections.abc import Callable, Iterable, Iterator
 from datetime import date
+from pathlib import Path
+from typing import Any
 
+import httpx
 import psycopg
 import pytest
 
+from earlyrecall.config import Settings
+from earlyrecall.ingest import nhtsa
 from earlyrecall.ingest.nhtsa import (
     COLUMNS,
     RECALL_COLUMNS,
-    last_watermark,
     load_complaints,
     load_recalls,
     parse_complaint,
@@ -62,11 +70,13 @@ def test_load_is_idempotent(pg: psycopg.Connection) -> None:
     assert visible == (date(2022, 1, 10),)  # later of received and added
 
 
-def rcl_line(record_id: str, *, year: str = "2021", received: str = "20220301") -> str:
+def rcl_line(
+    record_id: str, *, year: str = "2021", received: str = "20220301", added: str = "20220310"
+) -> str:
     f = [""] * 29
     f[0], f[1], f[2], f[3], f[4] = record_id, "22V123000", "FORD", "ESCAPE", year
     f[6], f[7], f[10], f[11] = "SERVICE BRAKES, HYDRAULIC", "Ford Motor Company", "V", "15000"
-    f[13], f[15], f[16] = "MFR", received, "20220310"
+    f[13], f[15], f[16] = "MFR", received, added
     f[19], f[20], f[21], f[22] = "BRAKE LINE MAY LEAK.", "CRASH RISK.", "REPLACE LINE.", "NOTE"
     return "\t".join(f) + "\r\n"
 
@@ -98,25 +108,79 @@ def test_load_recalls_is_idempotent(pg: psycopg.Connection) -> None:
     assert load_recalls(pg, lines)[0] == 0
 
 
-@pytest.mark.db
-def test_since_loads_only_rows_from_watermark_on(pg: psycopg.Connection) -> None:
-    old, same_day, new = (
-        line("T00000001", added="20220105"),
-        line("T00000002", added="20220110"),
-        line("T00000003", added="20220120"),
-    )
-    assert load_complaints(pg, [old], since=date(2022, 1, 10)) == (0, 0, date(2022, 1, 5))
-    # rows added on the watermark day itself are still loaded
-    assert load_complaints(pg, [old, same_day, new], since=date(2022, 1, 10))[0] == 2
+def fake_stream(statuses: list[int]) -> tuple[Callable[..., Any], list[int]]:
+    """Stand-in for httpx.stream that answers with the given statuses in order."""
+    calls: list[int] = []
+
+    @contextlib.contextmanager
+    def stream(method: str, url: str, **_: object) -> Iterator[httpx.Response]:
+        status = statuses[len(calls)]
+        calls.append(status)
+        yield httpx.Response(status, content=b"data", request=httpx.Request(method, url))
+
+    return stream, calls
+
+
+def test_download_retries_429_and_5xx(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    stream, calls = fake_stream([503, 429, 200])
+    sleeps: list[float] = []
+    monkeypatch.setattr(httpx, "stream", stream)
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    dest = nhtsa.download("https://x/f.zip", tmp_path / "f.zip")
+    assert dest.read_bytes() == b"data"
+    assert (calls, sleeps) == ([503, 429, 200], [1, 2])
+
+
+def test_download_gives_up_and_leaves_no_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    stream, calls = fake_stream([503, 503, 503, 200])
+    monkeypatch.setattr(httpx, "stream", stream)
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    with pytest.raises(httpx.HTTPStatusError):
+        nhtsa.download("https://x/f.zip", tmp_path / "f.zip")
+    assert len(calls) == nhtsa.TRIES
+    assert not (tmp_path / "f.zip").exists()
+
+
+@pytest.fixture
+def runs(pg: psycopg.Connection) -> Iterator[psycopg.Connection]:
+    """_ingest commits, so its ingest_runs rows are deleted by hand afterwards."""
+    yield pg
+    pg.rollback()
+    pg.execute("DELETE FROM ingest_runs WHERE source = 'test_ingest'")
+    pg.commit()
+
+
+def last_run(conn: psycopg.Connection) -> tuple[object, ...] | None:
+    return conn.execute(
+        "SELECT status, rows_added, watermark FROM ingest_runs"
+        " WHERE source = 'test_ingest' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
 
 
 @pytest.mark.db
-def test_last_watermark_moves_forward_on_ok_runs_only(pg: psycopg.Connection) -> None:
-    pg.execute("DELETE FROM ingest_runs WHERE source = 'test_src'")
-    assert last_watermark(pg, "test_src") is None
-    pg.execute(
-        "INSERT INTO ingest_runs (source, status, watermark) VALUES"
-        " ('test_src', 'ok', '2022-01-05'), ('test_src', 'ok', '2022-01-10'),"
-        " ('test_src', 'failed', '2022-02-01')"
-    )
-    assert last_watermark(pg, "test_src") == date(2022, 1, 10)
+def test_ingest_logs_ok_run_with_watermark(runs: psycopg.Connection, tmp_path: Path) -> None:
+    with zipfile.ZipFile(tmp_path / "TEST.zip", "w") as zf:
+        zf.writestr("TEST.txt", "a\nb\n")
+
+    def loader(_: psycopg.Connection, lines: Iterable[str]) -> tuple[int, int, date | None]:
+        return len(list(lines)), 0, date(2022, 1, 10)
+
+    settings = Settings(data_dir=tmp_path)
+    # backfill uses the cached TEST.zip, so nothing is downloaded
+    assert nhtsa._ingest("test_ingest", "https://x/TEST.zip", loader, settings, True) == 2
+    assert last_run(runs) == ("ok", 2, date(2022, 1, 10))
+
+
+@pytest.mark.db
+def test_ingest_marks_failed_download_without_watermark(
+    runs: psycopg.Connection, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def broken(*_: object, **__: object) -> Path:
+        raise httpx.ConnectError("NHTSA down")
+
+    monkeypatch.setattr(nhtsa, "download", broken)
+    with pytest.raises(httpx.ConnectError):
+        nhtsa._ingest("test_ingest", "https://x/T.zip", load_complaints, Settings(), False)
+    assert last_run(runs) == ("failed", 0, None)
