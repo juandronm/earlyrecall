@@ -3,7 +3,7 @@ flat files.
 
 Field layouts (tab-delimited, dates YYYYMMDD):
 https://static.nhtsa.gov/odi/ffdd/cmpl/CMPL.txt and https://static.nhtsa.gov/odi/ffdd/rcl/RCL.txt
-Run with: uv run python -m earlyrecall.ingest.nhtsa [--backfill]
+Run with: uv run earlyrecall ingest --source nhtsa [--backfill]
 """
 
 import io
@@ -212,9 +212,3 @@ def ingest_nhtsa(backfill: bool = False, settings: Settings | None = None) -> in
     settings = settings or Settings()
     added = _ingest("nhtsa_complaints", CMPL_URL, load_complaints, settings, backfill)
     return added + _ingest("nhtsa_recalls", RCL_URL, load_recalls, settings, backfill)
-
-
-if __name__ == "__main__":
-    import sys
-
-    ingest_nhtsa(backfill="--backfill" in sys.argv)
