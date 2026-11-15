@@ -7,6 +7,7 @@ Run with: uv run python -m earlyrecall.ingest.nhtsa [--backfill]
 """
 
 import io
+import time
 import zipfile
 from collections.abc import Callable, Iterable, Iterator
 from datetime import date
@@ -101,13 +102,12 @@ def _load(
     columns: tuple[str, ...],
     parse: Callable[[str], Row | None],
     lines: Iterable[str],
-    since: date | None = None,
 ) -> tuple[int, int, date | None]:
     """COPY lines into a staging table, then insert rows with new keys. Does not commit.
 
-    With `since`, only rows added on or after that day are inserted (>= so rows NHTSA added
-    later on the watermark day are not lost; ON CONFLICT drops the ones already loaded).
-    Returns (rows added, lines skipped, max added_date seen, or `since` if none).
+    Every run offers the whole file and ON CONFLICT drops rows already loaded. No added_date
+    filter: a row NHTSA publishes late with an old added_date would be lost silently.
+    Returns (rows added, lines skipped, max added_date seen).
     """
     cols = ", ".join(columns)
     skipped = 0
@@ -122,55 +122,47 @@ def _load(
                     copy.write_row(row)
         # shortcut: NHTSA can edit rows later and DO NOTHING keeps the first version;
         # switch to DO UPDATE when the daily ingest needs to pick up edits.
-        # recalls.added_date can be NULL; keep those rows, ON CONFLICT dedupes them
         cur.execute(
-            f"INSERT INTO {table} ({cols}) SELECT {cols} FROM stage"
-            " WHERE %(since)s::date IS NULL OR added_date >= %(since)s OR added_date IS NULL"
-            f" ON CONFLICT ({key}) DO NOTHING",
-            {"since": since},
+            f"INSERT INTO {table} ({cols}) SELECT {cols} FROM stage ON CONFLICT ({key}) DO NOTHING"
         )
         added = cur.rowcount
         cur.execute("SELECT max(added_date) FROM stage")
         watermark = cur.fetchone()[0]  # type: ignore[index]
         cur.execute("DROP TABLE stage")
-    return added, skipped, watermark or since
+    return added, skipped, watermark
 
 
-Loader = Callable[[psycopg.Connection, Iterable[str], date | None], tuple[int, int, date | None]]
+Loader = Callable[[psycopg.Connection, Iterable[str]], tuple[int, int, date | None]]
 
 
-def load_complaints(
-    conn: psycopg.Connection, lines: Iterable[str], since: date | None = None
-) -> tuple[int, int, date | None]:
-    return _load(conn, "complaints", "cmplid", COLUMNS, parse_complaint, lines, since)
+def load_complaints(conn: psycopg.Connection, lines: Iterable[str]) -> tuple[int, int, date | None]:
+    return _load(conn, "complaints", "cmplid", COLUMNS, parse_complaint, lines)
 
 
-def load_recalls(
-    conn: psycopg.Connection, lines: Iterable[str], since: date | None = None
-) -> tuple[int, int, date | None]:
-    return _load(conn, "recalls", "record_id", RECALL_COLUMNS, parse_recall, lines, since)
+def load_recalls(conn: psycopg.Connection, lines: Iterable[str]) -> tuple[int, int, date | None]:
+    return _load(conn, "recalls", "record_id", RECALL_COLUMNS, parse_recall, lines)
 
 
-def last_watermark(conn: psycopg.Connection, source: str) -> date | None:
-    """The newest watermark of a successful run for this source, or None if there is none."""
-    row = conn.execute(
-        "SELECT max(watermark) FROM ingest_runs WHERE source = %s AND status = 'ok'", (source,)
-    ).fetchone()
-    return row[0] if row else None
+TRIES = 3
 
 
 def download(url: str, dest: Path, force: bool = False) -> Path:
     """Download url to dest unless it is already there (or `force`). Writes to .part first so a
-    cut-off download is never mistaken for a complete file."""
+    cut-off download is never mistaken for a complete file. Retries 429 and 5xx with backoff."""
     if dest.exists() and not force:
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_suffix(dest.suffix + ".part")
-    with httpx.stream("GET", url, timeout=60, follow_redirects=True) as r:
-        r.raise_for_status()
-        with part.open("wb") as fh:
-            for chunk in r.iter_bytes(1 << 20):
-                fh.write(chunk)
+    for attempt in range(TRIES):
+        with httpx.stream("GET", url, timeout=60, follow_redirects=True) as r:
+            retry = r.status_code == 429 or r.status_code >= 500
+            if not (retry and attempt < TRIES - 1):
+                r.raise_for_status()
+                with part.open("wb") as fh:
+                    for chunk in r.iter_bytes(1 << 20):
+                        fh.write(chunk)
+                break
+        time.sleep(2**attempt)
     part.replace(dest)
     return dest
 
@@ -185,19 +177,18 @@ def _zip_lines(path: Path) -> Iterator[str]:
 def _ingest(source: str, url: str, loader: Loader, settings: Settings, backfill: bool) -> int:
     """Load one flat file and log the run in ingest_runs. Returns rows added.
 
-    Backfill loads every row from the cached file. A daily run downloads a fresh copy (the
-    NHTSA API cannot list complaints by date) and loads rows from the last watermark on.
+    Backfill loads the cached file. A daily run downloads a fresh copy (the NHTSA API cannot
+    list complaints by date); either way only rows with new ids are added.
     """
-    path = download(url, settings.data_dir / url.rsplit("/", 1)[-1], force=not backfill)
     dsn = settings.database_url.replace("+psycopg", "", 1)
     with psycopg.connect(dsn) as conn:
-        since = None if backfill else last_watermark(conn, source)
         run_id = conn.execute(
             "INSERT INTO ingest_runs (source) VALUES (%s) RETURNING id", (source,)
         ).fetchone()[0]  # type: ignore[index]
-        conn.commit()  # the run row survives even if the load fails
+        conn.commit()  # the run row survives even if the download or load fails
         try:
-            added, skipped, watermark = loader(conn, _zip_lines(path), since)
+            path = download(url, settings.data_dir / url.rsplit("/", 1)[-1], force=not backfill)
+            added, skipped, watermark = loader(conn, _zip_lines(path))
             conn.execute(
                 "UPDATE ingest_runs SET finished_at = now(), status = 'ok', rows_added = %s,"
                 " watermark = %s WHERE id = %s",
