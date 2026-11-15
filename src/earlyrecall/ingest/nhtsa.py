@@ -1,5 +1,5 @@
-"""NHTSA complaints and recalls ingest (full backfill or daily) from the FLAT_CMPL and FLAT_RCL
-flat files.
+"""NHTSA complaints and recalls ingest (full backfill or daily) from the FLAT_CMPL and
+FLAT_RCL_PRE_2010 / FLAT_RCL_POST_2010 flat files.
 
 Field layouts (tab-delimited, dates YYYYMMDD):
 https://static.nhtsa.gov/odi/ffdd/cmpl/CMPL.txt and https://static.nhtsa.gov/odi/ffdd/rcl/RCL.txt
@@ -18,8 +18,12 @@ import psycopg
 
 from earlyrecall.config import Settings
 
-CMPL_URL = "https://static.nhtsa.gov/odi/ffdd/cmpl/FLAT_CMPL.zip"
-RCL_URL = "https://static.nhtsa.gov/odi/ffdd/rcl/FLAT_RCL.zip"
+CMPL_URLS = ("https://static.nhtsa.gov/odi/ffdd/cmpl/FLAT_CMPL.zip",)
+# NHTSA split FLAT_RCL.zip (now 404) by report date; record_ids do not overlap (checked 2026-11).
+RCL_URLS = (
+    "https://static.nhtsa.gov/odi/ffdd/rcl/FLAT_RCL_PRE_2010.zip",
+    "https://static.nhtsa.gov/odi/ffdd/rcl/FLAT_RCL_POST_2010.zip",
+)
 ENCODING = "utf-8"  # checked: every non-ASCII line in the file decodes as UTF-8
 
 # Table columns in the order parse_complaint returns them (visible_date is computed by Postgres).
@@ -174,10 +178,12 @@ def _zip_lines(path: Path) -> Iterator[str]:
             yield from io.TextIOWrapper(raw, encoding=ENCODING, errors="replace", newline="\n")
 
 
-def _ingest(source: str, url: str, loader: Loader, settings: Settings, backfill: bool) -> int:
-    """Load one flat file and log the run in ingest_runs. Returns rows added.
+def _ingest(
+    source: str, urls: tuple[str, ...], loader: Loader, settings: Settings, backfill: bool
+) -> int:
+    """Load a source's flat files as one run and log it in ingest_runs. Returns rows added.
 
-    Backfill loads the cached file. A daily run downloads a fresh copy (the NHTSA API cannot
+    Backfill loads the cached files. A daily run downloads fresh copies (the NHTSA API cannot
     list complaints by date); either way only rows with new ids are added.
     """
     dsn = settings.database_url.replace("+psycopg", "", 1)
@@ -187,18 +193,25 @@ def _ingest(source: str, url: str, loader: Loader, settings: Settings, backfill:
         ).fetchone()[0]  # type: ignore[index]
         conn.commit()  # the run row survives even if the download or load fails
         try:
-            path = download(url, settings.data_dir / url.rsplit("/", 1)[-1], force=not backfill)
-            added, skipped, watermark = loader(conn, _zip_lines(path))
+            # download every file before loading, so a failed download loads nothing
+            paths = [
+                download(url, settings.data_dir / url.rsplit("/", 1)[-1], force=not backfill)
+                for url in urls
+            ]
+            lines = (line for path in paths for line in _zip_lines(path))
+            added, skipped, watermark = loader(conn, lines)
+            # clock_timestamp, not now(): now() is when the transaction began, not ended
             conn.execute(
-                "UPDATE ingest_runs SET finished_at = now(), status = 'ok', rows_added = %s,"
-                " watermark = %s WHERE id = %s",
+                "UPDATE ingest_runs SET finished_at = clock_timestamp(), status = 'ok',"
+                " rows_added = %s, watermark = %s WHERE id = %s",
                 (added, watermark, run_id),
             )
             conn.commit()
         except BaseException:
             conn.rollback()
             conn.execute(
-                "UPDATE ingest_runs SET finished_at = now(), status = 'failed' WHERE id = %s",
+                "UPDATE ingest_runs SET finished_at = clock_timestamp(), status = 'failed'"
+                " WHERE id = %s",
                 (run_id,),
             )
             conn.commit()
@@ -210,5 +223,5 @@ def _ingest(source: str, url: str, loader: Loader, settings: Settings, backfill:
 def ingest_nhtsa(backfill: bool = False, settings: Settings | None = None) -> int:
     """Load NHTSA complaints and recalls. Returns total rows added."""
     settings = settings or Settings()
-    added = _ingest("nhtsa_complaints", CMPL_URL, load_complaints, settings, backfill)
-    return added + _ingest("nhtsa_recalls", RCL_URL, load_recalls, settings, backfill)
+    added = _ingest("nhtsa_complaints", CMPL_URLS, load_complaints, settings, backfill)
+    return added + _ingest("nhtsa_recalls", RCL_URLS, load_recalls, settings, backfill)
