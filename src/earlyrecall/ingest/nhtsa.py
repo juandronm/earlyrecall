@@ -1,12 +1,13 @@
-"""NHTSA complaints backfill from the FLAT_CMPL flat file.
+"""NHTSA complaints and recalls backfill from the FLAT_CMPL and FLAT_RCL flat files.
 
-Field layout: https://static.nhtsa.gov/odi/ffdd/cmpl/CMPL.txt (tab-delimited, dates YYYYMMDD).
+Field layouts (tab-delimited, dates YYYYMMDD):
+https://static.nhtsa.gov/odi/ffdd/cmpl/CMPL.txt and https://static.nhtsa.gov/odi/ffdd/rcl/RCL.txt
 Run with: uv run python -m earlyrecall.ingest.nhtsa
 """
 
 import io
 import zipfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from datetime import date
 from pathlib import Path
 
@@ -16,6 +17,7 @@ import psycopg
 from earlyrecall.config import Settings
 
 CMPL_URL = "https://static.nhtsa.gov/odi/ffdd/cmpl/FLAT_CMPL.zip"
+RCL_URL = "https://static.nhtsa.gov/odi/ffdd/rcl/FLAT_RCL.zip"
 ENCODING = "utf-8"  # checked: every non-ASCII line in the file decodes as UTF-8
 
 # Table columns in the order parse_complaint returns them (visible_date is computed by Postgres).
@@ -24,6 +26,14 @@ COLUMNS = (
     "injured", "deaths", "component", "state", "vin", "added_date", "received_date", "miles",
     "description", "complaint_type",
 )  # fmt: skip
+
+RECALL_COLUMNS = (
+    "record_id", "campaign_no", "make", "model", "model_year", "component", "mfr_name",
+    "recall_type", "potentially_affected", "influenced_by", "received_date", "added_date",
+    "defect_summary", "consequence", "corrective_action", "notes",
+)  # fmt: skip
+
+Row = tuple[object, ...]
 
 
 def _text(v: str) -> str | None:
@@ -47,7 +57,7 @@ def _yn(v: str) -> bool | None:
     return {"Y": True, "N": False}.get(v.strip().upper())
 
 
-def parse_complaint(line: str) -> tuple[object, ...] | None:
+def parse_complaint(line: str) -> Row | None:
     """One FLAT_CMPL line -> a row in COLUMNS order, or None if it lacks an id or dates."""
     f = line.rstrip("\r\n").split("\t")
     if len(f) < 21:
@@ -66,35 +76,64 @@ def parse_complaint(line: str) -> tuple[object, ...] | None:
     return row
 
 
-def load_complaints(conn: psycopg.Connection, lines: Iterable[str]) -> tuple[int, int, date | None]:
-    """COPY lines into a staging table, then insert new cmplids. Does not commit.
+def parse_recall(line: str) -> Row | None:
+    """One FLAT_RCL line -> a row in RECALL_COLUMNS order, or None if it lacks an id or date."""
+    f = line.rstrip("\r\n").split("\t")
+    if len(f) < 23:
+        return None
+    year = _int(f[4])
+    row = (
+        _int(f[0]), _text(f[1]), _text(f[2]), _text(f[3]), None if year == 9999 else year,
+        _text(f[6]), _text(f[7]), _text(f[10]), _int(f[11]), _text(f[13]),
+        _date(f[15]), _date(f[16]), _text(f[19]), _text(f[20]), _text(f[21]), _text(f[22]),
+    )  # fmt: skip
+    # record_id, campaign_no and received_date are NOT NULL in the table
+    if None in (row[0], row[1], row[10]):
+        return None
+    return row
+
+
+def _load(
+    conn: psycopg.Connection,
+    table: str,
+    key: str,
+    columns: tuple[str, ...],
+    parse: Callable[[str], Row | None],
+    lines: Iterable[str],
+) -> tuple[int, int, date | None]:
+    """COPY lines into a staging table, then insert rows with new keys. Does not commit.
 
     Returns (rows added, lines skipped, max added_date seen).
     """
-    cols = ", ".join(COLUMNS)
+    cols = ", ".join(columns)
     skipped = 0
     with conn.cursor() as cur:
-        cur.execute(
-            f"CREATE TEMP TABLE stage_complaints AS SELECT {cols} FROM complaints WITH NO DATA"
-        )
-        with cur.copy(f"COPY stage_complaints ({cols}) FROM STDIN") as copy:
+        cur.execute(f"CREATE TEMP TABLE stage AS SELECT {cols} FROM {table} WITH NO DATA")
+        with cur.copy(f"COPY stage ({cols}) FROM STDIN") as copy:
             for line in lines:
-                row = parse_complaint(line)
+                row = parse(line)
                 if row is None:
                     skipped += 1
                 else:
                     copy.write_row(row)
-        # shortcut: CMPLID rows can be edited by NHTSA later and DO NOTHING keeps the first
-        # version; switch to DO UPDATE when the daily ingest needs to pick up edits.
+        # shortcut: NHTSA can edit rows later and DO NOTHING keeps the first version;
+        # switch to DO UPDATE when the daily ingest needs to pick up edits.
         cur.execute(
-            f"INSERT INTO complaints ({cols}) SELECT {cols} FROM stage_complaints"
-            " ON CONFLICT (cmplid) DO NOTHING"
+            f"INSERT INTO {table} ({cols}) SELECT {cols} FROM stage ON CONFLICT ({key}) DO NOTHING"
         )
         added = cur.rowcount
-        cur.execute("SELECT max(added_date) FROM stage_complaints")
+        cur.execute("SELECT max(added_date) FROM stage")
         watermark = cur.fetchone()[0]  # type: ignore[index]
-        cur.execute("DROP TABLE stage_complaints")
+        cur.execute("DROP TABLE stage")
     return added, skipped, watermark
+
+
+def load_complaints(conn: psycopg.Connection, lines: Iterable[str]) -> tuple[int, int, date | None]:
+    return _load(conn, "complaints", "cmplid", COLUMNS, parse_complaint, lines)
+
+
+def load_recalls(conn: psycopg.Connection, lines: Iterable[str]) -> tuple[int, int, date | None]:
+    return _load(conn, "recalls", "record_id", RECALL_COLUMNS, parse_recall, lines)
 
 
 def download(url: str, dest: Path) -> Path:
@@ -120,18 +159,22 @@ def _zip_lines(path: Path) -> Iterator[str]:
             yield from io.TextIOWrapper(raw, encoding=ENCODING, errors="replace", newline="\n")
 
 
-def backfill_complaints(settings: Settings | None = None) -> int:
-    """Load the full complaint history and log the run in ingest_runs. Returns rows added."""
-    settings = settings or Settings()
-    path = download(CMPL_URL, settings.data_dir / "FLAT_CMPL.zip")
+def _backfill(
+    source: str,
+    url: str,
+    loader: Callable[[psycopg.Connection, Iterable[str]], tuple[int, int, date | None]],
+    settings: Settings,
+) -> int:
+    """Download one flat file, load it and log the run in ingest_runs. Returns rows added."""
+    path = download(url, settings.data_dir / url.rsplit("/", 1)[-1])
     dsn = settings.database_url.replace("+psycopg", "", 1)
     with psycopg.connect(dsn) as conn:
         run_id = conn.execute(
-            "INSERT INTO ingest_runs (source) VALUES ('nhtsa_complaints') RETURNING id"
+            "INSERT INTO ingest_runs (source) VALUES (%s) RETURNING id", (source,)
         ).fetchone()[0]  # type: ignore[index]
         conn.commit()  # the run row survives even if the load fails
         try:
-            added, skipped, watermark = load_complaints(conn, _zip_lines(path))
+            added, skipped, watermark = loader(conn, _zip_lines(path))
             conn.execute(
                 "UPDATE ingest_runs SET finished_at = now(), status = 'ok', rows_added = %s,"
                 " watermark = %s WHERE id = %s",
@@ -146,9 +189,18 @@ def backfill_complaints(settings: Settings | None = None) -> int:
             )
             conn.commit()
             raise
-    print(f"complaints: {added} added, {skipped} lines skipped, watermark {watermark}")
+    print(f"{source}: {added} added, {skipped} lines skipped, watermark {watermark}")
     return added
+
+
+def backfill_complaints(settings: Settings | None = None) -> int:
+    return _backfill("nhtsa_complaints", CMPL_URL, load_complaints, settings or Settings())
+
+
+def backfill_recalls(settings: Settings | None = None) -> int:
+    return _backfill("nhtsa_recalls", RCL_URL, load_recalls, settings or Settings())
 
 
 if __name__ == "__main__":
     backfill_complaints()
+    backfill_recalls()
