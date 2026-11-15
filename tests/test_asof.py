@@ -52,8 +52,11 @@ def test_recalls_as_of_uses_publish_date(pg: psycopg.Connection) -> None:
 
 @pytest.mark.db
 def test_filters_narrow_and_unknown_filters_are_refused(pg: psycopg.Connection) -> None:
-    load_complaints(pg, [line("T1"), line("T2", year="2019")])
+    load_complaints(pg, [line("T1"), line("T2", year="2019"), line("T3", year="9999")])
     rows = complaints_as_of(pg, AS_OF, make="FORD", model="ESCAPE", model_year=2019)
     assert ids(rows, "cmplid", "T") == {"T2"}
+    # unknown model year is stored as NULL and must still be findable
+    rows = complaints_as_of(pg, AS_OF, make="FORD", model="ESCAPE", model_year=None)
+    assert ids(rows, "cmplid", "T") == {"T3"}
     with pytest.raises(ValueError, match="unknown filter"):
         complaints_as_of(pg, AS_OF, **{"1=1; DROP TABLE complaints; --": 1})

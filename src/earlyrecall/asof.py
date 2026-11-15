@@ -21,7 +21,11 @@ def _as_of(
     unknown = filters.keys() - FILTERS
     if unknown:
         raise ValueError(f"unknown filter(s): {sorted(unknown)}")
-    where = "".join(f" AND {col} = %({col})s" for col in filters)
+    # None means "unknown" (e.g. NHTSA year 9999); `= NULL` would silently match nothing
+    where = "".join(
+        f" AND {col} IS NULL" if v is None else f" AND {col} = %({col})s"
+        for col, v in filters.items()
+    )
     # shortcut: returns all rows in memory; switch to a server-side cursor when a caller
     # needs a full-table scan (the backtest should aggregate in SQL instead).
     with conn.cursor(row_factory=dict_row) as cur:
