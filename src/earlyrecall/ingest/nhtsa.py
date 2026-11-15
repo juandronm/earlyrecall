@@ -1,8 +1,9 @@
-"""NHTSA complaints and recalls backfill from the FLAT_CMPL and FLAT_RCL flat files.
+"""NHTSA complaints and recalls ingest (full backfill or daily) from the FLAT_CMPL and FLAT_RCL
+flat files.
 
 Field layouts (tab-delimited, dates YYYYMMDD):
 https://static.nhtsa.gov/odi/ffdd/cmpl/CMPL.txt and https://static.nhtsa.gov/odi/ffdd/rcl/RCL.txt
-Run with: uv run python -m earlyrecall.ingest.nhtsa
+Run with: uv run python -m earlyrecall.ingest.nhtsa [--backfill]
 """
 
 import io
@@ -100,10 +101,13 @@ def _load(
     columns: tuple[str, ...],
     parse: Callable[[str], Row | None],
     lines: Iterable[str],
+    since: date | None = None,
 ) -> tuple[int, int, date | None]:
     """COPY lines into a staging table, then insert rows with new keys. Does not commit.
 
-    Returns (rows added, lines skipped, max added_date seen).
+    With `since`, only rows added on or after that day are inserted (>= so rows NHTSA added
+    later on the watermark day are not lost; ON CONFLICT drops the ones already loaded).
+    Returns (rows added, lines skipped, max added_date seen, or `since` if none).
     """
     cols = ", ".join(columns)
     skipped = 0
@@ -118,28 +122,47 @@ def _load(
                     copy.write_row(row)
         # shortcut: NHTSA can edit rows later and DO NOTHING keeps the first version;
         # switch to DO UPDATE when the daily ingest needs to pick up edits.
+        # recalls.added_date can be NULL; keep those rows, ON CONFLICT dedupes them
         cur.execute(
-            f"INSERT INTO {table} ({cols}) SELECT {cols} FROM stage ON CONFLICT ({key}) DO NOTHING"
+            f"INSERT INTO {table} ({cols}) SELECT {cols} FROM stage"
+            " WHERE %(since)s::date IS NULL OR added_date >= %(since)s OR added_date IS NULL"
+            f" ON CONFLICT ({key}) DO NOTHING",
+            {"since": since},
         )
         added = cur.rowcount
         cur.execute("SELECT max(added_date) FROM stage")
         watermark = cur.fetchone()[0]  # type: ignore[index]
         cur.execute("DROP TABLE stage")
-    return added, skipped, watermark
+    return added, skipped, watermark or since
 
 
-def load_complaints(conn: psycopg.Connection, lines: Iterable[str]) -> tuple[int, int, date | None]:
-    return _load(conn, "complaints", "cmplid", COLUMNS, parse_complaint, lines)
+Loader = Callable[[psycopg.Connection, Iterable[str], date | None], tuple[int, int, date | None]]
 
 
-def load_recalls(conn: psycopg.Connection, lines: Iterable[str]) -> tuple[int, int, date | None]:
-    return _load(conn, "recalls", "record_id", RECALL_COLUMNS, parse_recall, lines)
+def load_complaints(
+    conn: psycopg.Connection, lines: Iterable[str], since: date | None = None
+) -> tuple[int, int, date | None]:
+    return _load(conn, "complaints", "cmplid", COLUMNS, parse_complaint, lines, since)
 
 
-def download(url: str, dest: Path) -> Path:
-    """Download url to dest unless it is already there. Writes to .part first so a cut-off
-    download is never mistaken for a complete file."""
-    if dest.exists():
+def load_recalls(
+    conn: psycopg.Connection, lines: Iterable[str], since: date | None = None
+) -> tuple[int, int, date | None]:
+    return _load(conn, "recalls", "record_id", RECALL_COLUMNS, parse_recall, lines, since)
+
+
+def last_watermark(conn: psycopg.Connection, source: str) -> date | None:
+    """The newest watermark of a successful run for this source, or None if there is none."""
+    row = conn.execute(
+        "SELECT max(watermark) FROM ingest_runs WHERE source = %s AND status = 'ok'", (source,)
+    ).fetchone()
+    return row[0] if row else None
+
+
+def download(url: str, dest: Path, force: bool = False) -> Path:
+    """Download url to dest unless it is already there (or `force`). Writes to .part first so a
+    cut-off download is never mistaken for a complete file."""
+    if dest.exists() and not force:
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_suffix(dest.suffix + ".part")
@@ -159,22 +182,22 @@ def _zip_lines(path: Path) -> Iterator[str]:
             yield from io.TextIOWrapper(raw, encoding=ENCODING, errors="replace", newline="\n")
 
 
-def _backfill(
-    source: str,
-    url: str,
-    loader: Callable[[psycopg.Connection, Iterable[str]], tuple[int, int, date | None]],
-    settings: Settings,
-) -> int:
-    """Download one flat file, load it and log the run in ingest_runs. Returns rows added."""
-    path = download(url, settings.data_dir / url.rsplit("/", 1)[-1])
+def _ingest(source: str, url: str, loader: Loader, settings: Settings, backfill: bool) -> int:
+    """Load one flat file and log the run in ingest_runs. Returns rows added.
+
+    Backfill loads every row from the cached file. A daily run downloads a fresh copy (the
+    NHTSA API cannot list complaints by date) and loads rows from the last watermark on.
+    """
+    path = download(url, settings.data_dir / url.rsplit("/", 1)[-1], force=not backfill)
     dsn = settings.database_url.replace("+psycopg", "", 1)
     with psycopg.connect(dsn) as conn:
+        since = None if backfill else last_watermark(conn, source)
         run_id = conn.execute(
             "INSERT INTO ingest_runs (source) VALUES (%s) RETURNING id", (source,)
         ).fetchone()[0]  # type: ignore[index]
         conn.commit()  # the run row survives even if the load fails
         try:
-            added, skipped, watermark = loader(conn, _zip_lines(path))
+            added, skipped, watermark = loader(conn, _zip_lines(path), since)
             conn.execute(
                 "UPDATE ingest_runs SET finished_at = now(), status = 'ok', rows_added = %s,"
                 " watermark = %s WHERE id = %s",
@@ -193,14 +216,14 @@ def _backfill(
     return added
 
 
-def backfill_complaints(settings: Settings | None = None) -> int:
-    return _backfill("nhtsa_complaints", CMPL_URL, load_complaints, settings or Settings())
-
-
-def backfill_recalls(settings: Settings | None = None) -> int:
-    return _backfill("nhtsa_recalls", RCL_URL, load_recalls, settings or Settings())
+def ingest_nhtsa(backfill: bool = False, settings: Settings | None = None) -> int:
+    """Load NHTSA complaints and recalls. Returns total rows added."""
+    settings = settings or Settings()
+    added = _ingest("nhtsa_complaints", CMPL_URL, load_complaints, settings, backfill)
+    return added + _ingest("nhtsa_recalls", RCL_URL, load_recalls, settings, backfill)
 
 
 if __name__ == "__main__":
-    backfill_complaints()
-    backfill_recalls()
+    import sys
+
+    ingest_nhtsa(backfill="--backfill" in sys.argv)

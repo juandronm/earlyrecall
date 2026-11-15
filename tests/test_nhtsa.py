@@ -6,6 +6,7 @@ import pytest
 from earlyrecall.ingest.nhtsa import (
     COLUMNS,
     RECALL_COLUMNS,
+    last_watermark,
     load_complaints,
     load_recalls,
     parse_complaint,
@@ -95,3 +96,27 @@ def test_load_recalls_is_idempotent(pg: psycopg.Connection) -> None:
     lines = [rcl_line("900001"), rcl_line("900002"), "bad\n"]
     assert load_recalls(pg, lines) == (2, 1, date(2022, 3, 10))
     assert load_recalls(pg, lines)[0] == 0
+
+
+@pytest.mark.db
+def test_since_loads_only_rows_from_watermark_on(pg: psycopg.Connection) -> None:
+    old, same_day, new = (
+        line("T00000001", added="20220105"),
+        line("T00000002", added="20220110"),
+        line("T00000003", added="20220120"),
+    )
+    assert load_complaints(pg, [old], since=date(2022, 1, 10)) == (0, 0, date(2022, 1, 5))
+    # rows added on the watermark day itself are still loaded
+    assert load_complaints(pg, [old, same_day, new], since=date(2022, 1, 10))[0] == 2
+
+
+@pytest.mark.db
+def test_last_watermark_moves_forward_on_ok_runs_only(pg: psycopg.Connection) -> None:
+    pg.execute("DELETE FROM ingest_runs WHERE source = 'test_src'")
+    assert last_watermark(pg, "test_src") is None
+    pg.execute(
+        "INSERT INTO ingest_runs (source, status, watermark) VALUES"
+        " ('test_src', 'ok', '2022-01-05'), ('test_src', 'ok', '2022-01-10'),"
+        " ('test_src', 'failed', '2022-02-01')"
+    )
+    assert last_watermark(pg, "test_src") == date(2022, 1, 10)
