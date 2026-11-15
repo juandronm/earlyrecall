@@ -160,17 +160,23 @@ def last_run(conn: psycopg.Connection) -> tuple[object, ...] | None:
 
 
 @pytest.mark.db
-def test_ingest_logs_ok_run_with_watermark(runs: psycopg.Connection, tmp_path: Path) -> None:
-    with zipfile.ZipFile(tmp_path / "TEST.zip", "w") as zf:
-        zf.writestr("TEST.txt", "a\nb\n")
+def test_ingest_loads_every_file_as_one_ok_run(runs: psycopg.Connection, tmp_path: Path) -> None:
+    # two files, like the pre- and post-2010 recall files
+    for name, text in [("A", "a\nb\n"), ("B", "c\nd\n")]:
+        with zipfile.ZipFile(tmp_path / f"{name}.zip", "w") as zf:
+            zf.writestr(f"{name}.txt", text)
+    seen: list[str] = []
 
     def loader(_: psycopg.Connection, lines: Iterable[str]) -> tuple[int, int, date | None]:
-        return len(list(lines)), 0, date(2022, 1, 10)
+        seen.extend(lines)
+        return len(seen), 0, date(2022, 1, 10)
 
     settings = Settings(data_dir=tmp_path)
-    # backfill uses the cached TEST.zip, so nothing is downloaded
-    assert nhtsa._ingest("test_ingest", ("https://x/TEST.zip",), loader, settings, True) == 2
-    assert last_run(runs) == ("ok", 2, date(2022, 1, 10))
+    urls = ("https://x/A.zip", "https://x/B.zip")
+    # backfill uses the cached A.zip and B.zip, so nothing is downloaded
+    assert nhtsa._ingest("test_ingest", urls, loader, settings, True) == 4
+    assert seen == ["a\n", "b\n", "c\n", "d\n"]
+    assert last_run(runs) == ("ok", 4, date(2022, 1, 10))
 
 
 @pytest.mark.db
