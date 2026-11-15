@@ -70,11 +70,13 @@ def test_load_is_idempotent(pg: psycopg.Connection) -> None:
     assert visible == (date(2022, 1, 10),)  # later of received and added
 
 
-def rcl_line(record_id: str, *, year: str = "2021", received: str = "20220301") -> str:
+def rcl_line(
+    record_id: str, *, year: str = "2021", received: str = "20220301", added: str = "20220310"
+) -> str:
     f = [""] * 29
     f[0], f[1], f[2], f[3], f[4] = record_id, "22V123000", "FORD", "ESCAPE", year
     f[6], f[7], f[10], f[11] = "SERVICE BRAKES, HYDRAULIC", "Ford Motor Company", "V", "15000"
-    f[13], f[15], f[16] = "MFR", received, "20220310"
+    f[13], f[15], f[16] = "MFR", received, added
     f[19], f[20], f[21], f[22] = "BRAKE LINE MAY LEAK.", "CRASH RISK.", "REPLACE LINE.", "NOTE"
     return "\t".join(f) + "\r\n"
 
