@@ -169,7 +169,7 @@ def test_ingest_logs_ok_run_with_watermark(runs: psycopg.Connection, tmp_path: P
 
     settings = Settings(data_dir=tmp_path)
     # backfill uses the cached TEST.zip, so nothing is downloaded
-    assert nhtsa._ingest("test_ingest", "https://x/TEST.zip", loader, settings, True) == 2
+    assert nhtsa._ingest("test_ingest", ("https://x/TEST.zip",), loader, settings, True) == 2
     assert last_run(runs) == ("ok", 2, date(2022, 1, 10))
 
 
@@ -182,5 +182,5 @@ def test_ingest_marks_failed_download_without_watermark(
 
     monkeypatch.setattr(nhtsa, "download", broken)
     with pytest.raises(httpx.ConnectError):
-        nhtsa._ingest("test_ingest", "https://x/T.zip", load_complaints, Settings(), False)
+        nhtsa._ingest("test_ingest", ("https://x/T.zip",), load_complaints, Settings(), False)
     assert last_run(runs) == ("failed", 0, None)

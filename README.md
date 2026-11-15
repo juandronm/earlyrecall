@@ -5,7 +5,7 @@ EarlyRecall reads consumer safety complaints from government APIs every day, spo
 faster than expected, and has a team of agents write a **cited safety-signal brief** for each one.
 Every model is **open-weight and self-hosted**, with no closed LLM APIs.
 
-> Status: week 0. The plan is done and no pipeline code exists yet. Full plan: [docs/PLAN.md](docs/PLAN.md).
+> Status: Phase 1 (data foundation) is done. NHTSA complaints and recalls load into Postgres daily, and every read goes through a leakage-safe as-of layer. Next: enrichment. Full plan: [docs/PLAN.md](docs/PLAN.md).
 
 ## Why
 
@@ -28,7 +28,7 @@ finding them early and gives the reviewer a brief in which every claim links bac
                               └──────► Brief writer ─► human review queue
 ```
 
-1. **Ingest:** reads complaints and recalls from the APIs. Each run starts where the last one stopped and retries when rate-limited.
+1. **Ingest:** downloads NHTSA's complaint and recall files every day, adds only rows it has not seen, and retries when rate-limited.
 2. **Enrich:** small encoder models pull out the component, failure mode and injuries from each complaint, label it, and embed it.
 3. **Cluster and forecast:** groups complaints into candidate defects (HDBSCAN on embeddings), forecasts each group's volume (Chronos), and flags groups that grow faster than the forecast.
 4. **Investigate:** one agent run per flagged signal.
@@ -74,11 +74,14 @@ All free public APIs, no scraping.
 ```bash
 uv sync                          # core deps
 uv sync --extra ml --extra agents --extra observability   # everything
-uv run pytest
 uv run earlyrecall               # prints the version
-```
 
-Coming in weeks 1–2: `docker compose up -d` (Postgres + pgvector), `earlyrecall ingest`, and database migrations.
+docker compose up -d             # Postgres 16 + pgvector on 127.0.0.1:5433
+uv run alembic upgrade head      # create the tables
+uv run earlyrecall ingest --backfill   # full NHTSA history (~400 MB download, ~1 min to load)
+uv run earlyrecall ingest        # daily: fresh files, adds only new rows
+uv run pytest                    # DB tests skip when Postgres is not running
+```
 
 ## Evaluation
 
@@ -110,20 +113,22 @@ Each phase ends with a **Done when** check. A phase is finished only when that c
 
 ### Weeks 1–2: data foundation (NHTSA ingestion, schema, as-of layer)
 
-- [ ] `docker-compose.yml` with Postgres 16 + pgvector, and `.env.example` with `EARLYRECALL_*` settings (pydantic-settings)
-- [ ] Alembic migrations for the core tables:
+- [x] `docker-compose.yml` with Postgres 16 + pgvector, and `.env.example` with `EARLYRECALL_*` settings (pydantic-settings)
+- [x] Alembic migrations for the core tables:
   - `complaints`: NHTSA id, make / model / model year, component, free-text description, failure date, **date NHTSA received it**, crash / fire / injury / death flags
   - `recalls`: campaign number, affected vehicles, component, summary, **report date**
   - `ingest_runs`: source, watermark, rows added, status (so every load can be audited)
-- [ ] One-time history backfill from the NHTSA flat files (complaints and recalls), loaded with `COPY` for speed
-- [ ] Daily ingest from the NHTSA APIs, starting from the last watermark:
-  - upsert on the NHTSA id, so re-running the same day adds no duplicates
+- [x] One-time history backfill from the NHTSA flat files (complaints, and recalls from the pre- and post-2010 files), loaded with `COPY` for speed
+- [x] Daily ingest that re-downloads the flat files (the complaints API cannot list complaints by date):
+  - upsert on the NHTSA id, so re-running the same day adds no duplicates. There is no date filter, so a row NHTSA publishes late can't be skipped. The watermark is kept in `ingest_runs` as a record only
   - retry with backoff on HTTP 429 and 5xx (httpx)
-- [ ] **As-of query layer:** every read takes `as_of` and filters on the date NHTSA *received* the complaint, never the failure date (a complaint can describe a failure from years earlier but only becomes visible once it is filed)
-- [ ] `earlyrecall ingest --source nhtsa [--backfill]` command
-- [ ] Tests: the upsert is idempotent, the watermark moves forward, and an `as_of` query never returns a row received after `as_of`
+- [x] **As-of query layer** (`earlyrecall.asof`): every read takes `as_of` and filters on the date NHTSA *published* the row (the later of received and added to the file), never the failure date (a complaint can describe a failure from years earlier but only becomes visible once it is filed)
+- [x] `earlyrecall ingest --source nhtsa [--backfill]` command
+- [x] Tests: the upsert is idempotent, each run is logged as ok with its watermark or as failed, downloads retry, and an `as_of` query never returns a row published after `as_of`
 
 **Done when:** `docker compose up -d && uv run earlyrecall ingest --backfill` loads the full complaint history, a second run adds 0 rows, and the leakage test passes.
+
+**Result (2026-11-15):** 2,266,695 complaints and 329,906 recalls loaded. A second run adds 0 rows, and the leakage tests pass. A daily run takes about 80 s, including the downloads.
 
 ### Weeks 3–4: enrichment (classify, extract, embed, cluster)
 
