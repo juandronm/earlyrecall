@@ -6,8 +6,11 @@ filters on it, so the backtest cannot see a row before NHTSA published it.
 """
 
 from datetime import date, datetime
+from typing import Any
 
+from pgvector.sqlalchemy import HALFVEC
 from sqlalchemy import Computed, Date, DateTime, Index, MetaData, SmallInteger, Text, func
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -89,3 +92,35 @@ class IngestRun(Base):
     watermark: Mapped[date | None] = mapped_column(Date)  # max added_date loaded so far
     rows_added: Mapped[int] = mapped_column(server_default="0")
     status: Mapped[str] = mapped_column(Text, server_default="running")
+
+
+EMBED_DIM = 1024  # bge-m3
+
+
+class ComplaintEnrichment(Base):
+    """Model outputs for one complaint (odino), filled in step by step; NULL means not done yet.
+
+    Keyed by odino, not cmplid: a complaint has one row per component in `complaints`, all
+    with the same description, so it is embedded and labeled once.
+    """
+
+    __tablename__ = "complaint_enrichment"
+
+    odino: Mapped[str] = mapped_column(Text, primary_key=True)
+    components: Mapped[list[str] | None] = mapped_column(ARRAY(Text))  # predicted, canonical
+    severity: Mapped[list[str] | None] = mapped_column(ARRAY(Text))  # crash/fire/injury/death
+    entities: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
+    embedding: Mapped[Any] = mapped_column(HALFVEC(EMBED_DIM), nullable=True)
+    tsv: Mapped[Any] = mapped_column(TSVECTOR, nullable=True)  # english, from the description
+    model_versions: Mapped[dict[str, str]] = mapped_column(JSONB, server_default="{}")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        Index(
+            None,
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "halfvec_cosine_ops"},
+        ),
+        Index(None, "tsv", postgresql_using="gin"),
+    )
