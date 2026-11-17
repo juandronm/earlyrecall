@@ -113,8 +113,71 @@ def load_bart(labels: list[str], gpu: bool) -> Predict:
     return predict
 
 
+QWEN_PROMPT = """You label US vehicle safety complaints with NHTSA component categories.
+Pick the 1 to 3 categories the complaint is about, most important first, using only these names:
+{labels}
+Answer as JSON. /no_think"""  # /no_think: Qwen3's switch to skip its reasoning block
+
+
+def load_qwen(labels: list[str], gpu: bool) -> Predict:
+    """Prompted LLM on an OpenAI-compatible server (Ollama now, vLLM later), JSON-schema output."""
+    import httpx
+
+    s = Settings()
+    try:
+        httpx.get(f"{s.llm_base_url}/models", timeout=3).raise_for_status()
+    except httpx.HTTPError as e:
+        raise SystemExit(f"LLM server not reachable at {s.llm_base_url} ({e}); skipping.") from e
+    system = QWEN_PROMPT.format(labels="\n".join(labels))
+    schema = {
+        "type": "object",
+        "properties": {
+            "components": {
+                "type": "array",
+                "items": {"enum": labels},
+                "minItems": 1,
+                "maxItems": 3,
+            }
+        },
+        "required": ["components"],
+    }
+    client = httpx.Client(base_url=s.llm_base_url, timeout=120)
+
+    def one(text: str) -> set[str]:
+        r = client.post(
+            "/chat/completions",
+            json={
+                "model": s.llm_model,
+                "temperature": 0,
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": text},
+                ],
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {"name": "label", "schema": schema},
+                },
+            },
+        )
+        r.raise_for_status()
+        try:
+            out = json.loads(r.json()["choices"][0]["message"]["content"])["components"]
+        except (KeyError, ValueError, TypeError):
+            return set()  # unparseable answer counts as a wrong prediction
+        return {lb for lb in out if lb in labels}
+
+    def predict(texts: list[str]) -> list[set[str]]:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(4) as pool:  # the server batches concurrent requests
+            return list(pool.map(one, texts))
+
+    return predict
+
+
 MODELS: dict[str, tuple[str, Callable[[list[str], bool], Predict]]] = {
     "bart": ("facebook/bart-large-mnli (zero-shot, top-1)", load_bart),
+    "qwen": (f"{Settings().llm_model} (prompted, 1-3 labels)", load_qwen),
 }
 
 
