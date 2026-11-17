@@ -116,7 +116,7 @@ def load_bart(labels: list[str], gpu: bool) -> Predict:
 QWEN_PROMPT = """You label US vehicle safety complaints with NHTSA component categories.
 Pick the 1 to 3 categories the complaint is about, most important first, using only these names:
 {labels}
-Answer as JSON. /no_think"""  # /no_think: Qwen3's switch to skip its reasoning block
+Answer as JSON."""
 
 
 def load_qwen(labels: list[str], gpu: bool) -> Predict:
@@ -149,6 +149,9 @@ def load_qwen(labels: list[str], gpu: bool) -> Predict:
             json={
                 "model": s.llm_model,
                 "temperature": 0,
+                "reasoning_effort": "none",  # Qwen3 thinks by default; /no_think is ignored
+                # the JSON grammar does not stop repeats on its own; 3 labels fit in ~60 tokens
+                "max_tokens": 100,
                 "messages": [
                     {"role": "system", "content": system},
                     {"role": "user", "content": text},
