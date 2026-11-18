@@ -3,7 +3,7 @@
     uv run python -m evals.train_classifier --prepare   # step 5a: build train/val files
 
 Split by visible_date so the model never trains on the test years:
-train <= 2021, validation 2022, test = evals/data/classify_test.jsonl (2023-2024).
+train 2017-2021, validation 2022, test = evals/data/classify_test.jsonl (2023-2024).
 """
 
 import argparse
@@ -20,8 +20,12 @@ from evals.classify_baseline import LABELS, TEST_SET
 
 CACHE = Path("data/cache/classify")  # git-ignored; rebuilt with --prepare
 TRAIN, VAL = CACHE / "train.jsonl", CACHE / "val.jsonl"
-SPLITS = {TRAIN: ("1900-01-01", "2021-12-31", 150_000), VAL: ("2022-01-01", "2022-12-31", 5_000)}
+# train starts 2017: older years have almost no driver-assist (FCA, lane, back-over) complaints
+SPLITS = {TRAIN: ("2017-01-01", "2021-12-31", 150_000), VAL: ("2022-01-01", "2022-12-31", 5_000)}
 SEVERITY = ["SEV:CRASH", "SEV:FIRE", "SEV:INJURY", "SEV:DEATH"]
+# Driver-assist complaints grew after 2021 (FCA is ~6% of test, <1% of 2017-2021), so training
+# takes every one of them first (~3.5k) and fills the rest at random. Validation is not boosted.
+BOOST = ["FORWARD COLLISION AVOIDANCE", "LANE DEPARTURE", "BACK OVER PREVENTION"]
 
 
 def vocab() -> list[str]:
@@ -44,14 +48,26 @@ def decode(probs: list[float], vocab: list[str], threshold: float = 0.5) -> set[
     return out
 
 
-def sample(conn: psycopg.Connection, start: str, end: str, n: int, known: set[str]) -> list[dict]:
-    """n complaints visible in [start, end], seeded order, with component + severity labels."""
+def sample(
+    conn: psycopg.Connection,
+    start: str,
+    end: str,
+    n: int,
+    known: set[str],
+    boost: list[str] | None = None,
+) -> list[dict]:
+    """n complaints visible in [start, end], seeded order, with component + severity labels.
+
+    Complaints with a top-level component in `boost` come first, then the seeded random rest.
+    """
     rows = conn.execute(
         """SELECT odino, array_agg(component), max(description),
                   bool_or(crash), bool_or(fire), max(injured) > 0, max(deaths) > 0
            FROM complaints WHERE visible_date BETWEEN %s AND %s
-           GROUP BY odino ORDER BY md5(odino) LIMIT %s""",
-        (start, end, int(n * 1.5)),  # extra: some have no usable label or no text
+           GROUP BY odino
+           ORDER BY bool_or(split_part(component, ':', 1) = ANY(%s)) DESC, md5(odino)
+           LIMIT %s""",
+        (start, end, boost or [], int(n * 1.5)),  # extra: some have no usable label or no text
     ).fetchall()
     cases = []
     for odino, components, text, *flags in rows:
@@ -73,7 +89,7 @@ def prepare() -> None:
     CACHE.mkdir(parents=True, exist_ok=True)
     with psycopg.connect(Settings().database_url.replace("+psycopg", "", 1)) as conn:
         for path, (start, end, n) in SPLITS.items():
-            cases = sample(conn, start, end, n, known)
+            cases = sample(conn, start, end, n, known, BOOST if path == TRAIN else None)
             assert not test_ids & {c["odino"] for c in cases}, "test complaint leaked into training"
             with path.open("w", encoding="utf-8") as f:
                 f.writelines(json.dumps(c) + "\n" for c in cases)
