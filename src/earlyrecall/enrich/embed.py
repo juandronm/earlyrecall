@@ -17,14 +17,15 @@ MAX_TOKENS = 512  # covers 99% of complaints whole (p99 = 466 tokens on the test
 
 Encode = Callable[[list[str]], Any]  # texts -> (n, EMBED_DIM) array of unit vectors
 
+# Walks the odino index, so each chunk reads only its own rows (no full scan + sort per chunk).
+NEXT_IDS = "SELECT DISTINCT odino FROM complaints WHERE odino > %s ORDER BY odino LIMIT %s"
+# Old complaints (~13k) have one row per failure, each with its own text: embed all of them.
 PENDING = """
-    SELECT c.odino, max(c.description)
+    SELECT c.odino, string_agg(DISTINCT c.description, ' ')
     FROM complaints c LEFT JOIN complaint_enrichment e USING (odino)
-    WHERE c.odino > %s AND e.embedding IS NULL
+    WHERE c.odino = ANY(%s) AND e.embedding IS NULL AND btrim(c.description) <> ''
     GROUP BY c.odino
-    HAVING btrim(coalesce(max(c.description), '')) <> ''
-    ORDER BY c.odino
-    LIMIT %s"""
+    ORDER BY c.odino"""
 
 UPSERT = """
     INSERT INTO complaint_enrichment (odino, embedding, tsv, model_versions)
@@ -69,9 +70,13 @@ def embed_pending(
     done, last, t0 = 0, start_after, time.perf_counter()
     while limit is None or done < limit:
         n = chunk if limit is None else min(chunk, limit - done)
-        rows = conn.execute(PENDING, (last, n)).fetchall()
-        if not rows:
+        ids = [odino for (odino,) in conn.execute(NEXT_IDS, (last, n))]
+        if not ids:
             break
+        last = ids[-1]
+        rows = conn.execute(PENDING, (ids,)).fetchall()  # already embedded or no text: skipped
+        if not rows:
+            continue
         vectors = encode([text for _, text in rows])
         with conn.transaction(), conn.cursor() as cur:
             cur.executemany(
@@ -82,6 +87,5 @@ def embed_pending(
                 ],
             )
         done += len(rows)
-        last = rows[-1][0]
         print(f"embedded {done:,} complaints ({done / (time.perf_counter() - t0):.0f}/s)")
     return done

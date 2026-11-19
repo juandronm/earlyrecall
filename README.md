@@ -80,6 +80,7 @@ docker compose up -d             # Postgres 16 + pgvector on 127.0.0.1:5433
 uv run alembic upgrade head      # create the tables
 uv run earlyrecall ingest --backfill   # full NHTSA history (~400 MB download, ~1 min to load)
 uv run earlyrecall ingest        # daily: fresh files, adds only new rows
+uv run --extra ml earlyrecall embed   # bge-m3 embeddings, only for new complaints (full run ~2.7 h on an RTX 4060, resumable)
 uv run pytest                    # DB tests skip when Postgres is not running
 ```
 
@@ -145,7 +146,7 @@ Each phase ends with a **Done when** check. A phase is finished only when that c
 ### Weeks 3–4: enrichment (classify, extract, embed, cluster)
 
 - [x] **Classification baseline:** zero-shot (bart-mnli) and a prompted Qwen3-8B, scored against the NHTSA `components` field as labels
-- [x] **Fine-tuned ModernBERT** component + severity classifier. Time-based split (train on older years, test on newer), tracked in MLflow
+- [x] **Fine-tuned ModernBERT** component + severity classifier. Time-based split (train on older years, test on newer), tracked in MLflow. Components are scored on the test set; severity is not scored there yet
 - [x] Cost table: macro-F1 and $ / GPU-seconds per 1k complaints for zero-shot vs fine-tuned vs LLM
 - [ ] **GLiNER** extraction of component, failure mode, injury and conditions (speed, weather). Hand-label ~300 complaints for span F1
 - [ ] **bge-m3 embeddings** stored in pgvector, plus a `tsvector` column for keyword search

@@ -23,6 +23,7 @@ def test_embeds_only_pending_complaints_once(pg: psycopg.Connection) -> None:
         [
             ("TEST-C1", "TEST-M1", "SERVICE BRAKES", "Brake pedal went to the floor"),
             ("TEST-C2", "TEST-M1", "ENGINE", "Brake pedal went to the floor"),  # same complaint
+            ("TEST-C5", "TEST-M1", "TIRES", "Tires worn out"),  # old style: one text per failure
             ("TEST-C3", "TEST-M2", "AIR BAGS", "Airbag light stays on"),
             ("TEST-C4", "TEST-M3", "ENGINE", "   "),  # no text: nothing to embed
         ],
@@ -36,7 +37,7 @@ def test_embeds_only_pending_complaints_once(pg: psycopg.Connection) -> None:
     assert embed_pending(pg, fake_encode, chunk=1, start_after=START) == 2
     rows = pg.execute(
         """SELECT odino, components, model_versions, embedding IS NOT NULL,
-                  tsv @@ plainto_tsquery('english', 'braking')
+                  tsv @@ plainto_tsquery('english', 'braking tires')
            FROM complaint_enrichment WHERE odino LIKE 'TEST-%' ORDER BY odino"""
     ).fetchall()
     m2_versions = {"classifier": "modernbert", "embedding": EMBED_MODEL}
