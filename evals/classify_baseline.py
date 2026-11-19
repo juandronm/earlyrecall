@@ -180,34 +180,10 @@ def load_qwen(labels: list[str], gpu: bool) -> Predict:
 
 def load_modernbert(labels: list[str], gpu: bool) -> Predict:
     """The fine-tuned multi-label model from evals.train_classifier; severity labels are dropped."""
-    import torch
-    from transformers import AutoModelForSequenceClassification, AutoTokenizer
+    from earlyrecall.enrich.classify import SEVERITY, load_classifier
 
-    from evals.train_classifier import MAX_LEN, OUT, SEVERITY, decode  # lazy: it imports us
-
-    tok = AutoTokenizer.from_pretrained(OUT)
-    model = AutoModelForSequenceClassification.from_pretrained(
-        OUT, dtype=torch.bfloat16 if gpu else torch.float32
-    ).eval()
-    model.to("cuda" if gpu else "cpu")
-    vocab = [model.config.id2label[i] for i in range(model.config.num_labels)]
-
-    @torch.inference_mode()
-    def predict(texts: list[str]) -> list[set[str]]:
-        out: list[set[str]] = []
-        for i in range(0, len(texts), 64):
-            enc = tok(
-                texts[i : i + 64],
-                truncation=True,
-                max_length=MAX_LEN,
-                padding=True,
-                return_tensors="pt",
-            ).to(model.device)
-            probs = torch.sigmoid(model(**enc).logits.float()).tolist()
-            out += [decode(p, vocab) - set(SEVERITY) for p in probs]
-        return out
-
-    return predict
+    full = load_classifier()  # picks the GPU itself when there is one
+    return lambda texts: [lb - set(SEVERITY) for lb in full(texts)]
 
 
 MODELS: dict[str, tuple[str, Callable[[list[str], bool], Predict]]] = {
