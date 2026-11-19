@@ -1,6 +1,7 @@
 """EarlyRecall: find product-safety defects in public complaint data before the official recall."""
 
 import argparse
+from datetime import date
 from importlib.metadata import version
 
 __version__ = version("earlyrecall")
@@ -19,6 +20,10 @@ def main(argv: list[str] | None = None) -> None:
     embed.add_argument("--limit", type=int, help="embed at most N complaints (smoke run)")
     classify = commands.add_parser("classify", help="component + severity labels (ModernBERT)")
     classify.add_argument("--limit", type=int, help="label at most N complaints (smoke run)")
+    cluster = commands.add_parser("cluster", help="rebuild candidate-defect clusters (HDBSCAN)")
+    cluster.add_argument(
+        "--as-of", type=date.fromisoformat, default=date.today(), help="YYYY-MM-DD, default today"
+    )
     args = parser.parse_args(argv)
 
     if args.command == "ingest":
@@ -26,6 +31,16 @@ def main(argv: list[str] | None = None) -> None:
         from earlyrecall.ingest.nhtsa import ingest_nhtsa
 
         ingest_nhtsa(backfill=args.backfill)
+    elif args.command == "cluster":
+        import psycopg
+
+        from earlyrecall.config import Settings
+        from earlyrecall.enrich.cluster import build_clusters, save_clusters
+
+        with psycopg.connect(Settings().database_url.replace("+psycopg", "", 1)) as conn:
+            clusters = build_clusters(conn, args.as_of)
+            save_clusters(conn, args.as_of, clusters)
+        print(f"{len(clusters):,} clusters as of {args.as_of}")
     elif args.command in ("embed", "classify"):
         import psycopg
 
