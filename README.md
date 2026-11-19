@@ -5,7 +5,7 @@ EarlyRecall reads consumer safety complaints from government APIs every day, spo
 faster than expected, and has a team of agents write a **cited safety-signal brief** for each one.
 Every model is **open-weight and self-hosted**, with no closed LLM APIs.
 
-> Status: Phase 1 (data foundation) is done. NHTSA complaints and recalls load into Postgres daily, and every read goes through a leakage-safe as-of layer. Next: enrichment. Full plan: [docs/PLAN.md](docs/PLAN.md).
+> Status: Phase 1 (data foundation) is done. NHTSA complaints and recalls load into Postgres daily, and every read goes through a leakage-safe as-of layer. Phase 2 (enrichment) is in progress: the component classifier is fine-tuned and measured. Full plan: [docs/PLAN.md](docs/PLAN.md).
 
 ## Why
 
@@ -85,17 +85,29 @@ uv run pytest                    # DB tests skip when Postgres is not running
 
 ## Evaluation
 
-No results yet. Every number in this table will be measured, never estimated.
+Every number in this table is measured, never estimated. A dash means not measured yet.
 
 | Layer | Metric | Ground truth | Result |
 |---|---|---|---|
 | Signal detection (backtest 2019–2024) | Recall@N, median lead time (weeks), false alarms per week | NHTSA recall database | — |
-| Classification | Macro-F1 and cost per 1k complaints: fine-tuned vs zero-shot vs LLM | NHTSA `components` | — |
+| Classification | Macro-F1 and cost per 1k complaints: fine-tuned vs zero-shot vs LLM | NHTSA `components` | ModernBERT 0.720 at 5.5 GPU-s, Qwen3-8B 0.532 at 721 GPU-s, bart-mnli 0.488 at 223 GPU-s (table below) |
 | NER | Span F1 | ~300 hand-labeled complaints | — |
 | Retrieval | nDCG@10, Recall@20, with and without reranker / ColQwen2 | Recall-to-complaint links | — |
 | Brief quality | Citation precision, faithfulness (judge vs humans, Cohen's κ) | ~50 human labels | — |
 | Agents | False alarms with and without the skeptic agent | Backtest | — |
 | Ops | p95 latency and $ per brief | Langfuse | — |
+
+### Classifier cost table
+
+Measured on the same 2,000 complaints from 2023–2024 (`evals/data/classify_test.jsonl`), on one local GPU. ModernBERT was trained only on 2017–2021 and validated on 2022, so the test years were never seen in training. Reproduce with `uv run python -m evals.classify_baseline --model <bart|qwen|modernbert>`.
+
+| Model | Macro-F1 | Micro-F1 | Hit rate | GPU-s / 1k complaints |
+|---|---|---|---|---|
+| bart-large-mnli (zero-shot, top-1) | 0.488 | 0.498 | 0.587 | 222.7 |
+| Qwen3-8B (prompted, 1–3 labels) | 0.532 | 0.525 | 0.830 | 721.3 |
+| **ModernBERT-base (fine-tuned, multi-label)** | **0.720** | **0.757** | **0.884** | **5.5** |
+
+The scores cover component labels only. Macro-F1 leaves out labels with fewer than 20 test examples. Hit rate is the share of complaints where at least one predicted label is correct.
 
 CI will fail a pull request if backtest recall or citation precision drops by more than 2 points against `main`.
 
@@ -132,9 +144,9 @@ Each phase ends with a **Done when** check. A phase is finished only when that c
 
 ### Weeks 3–4: enrichment (classify, extract, embed, cluster)
 
-- [ ] **Classification baseline:** zero-shot (bart-mnli) and a prompted Qwen3-8B, scored against the NHTSA `components` field as labels
-- [ ] **Fine-tuned ModernBERT** component + severity classifier. Time-based split (train on older years, test on newer), tracked in MLflow
-- [ ] Cost table: macro-F1 and $ / GPU-seconds per 1k complaints for zero-shot vs fine-tuned vs LLM
+- [x] **Classification baseline:** zero-shot (bart-mnli) and a prompted Qwen3-8B, scored against the NHTSA `components` field as labels
+- [x] **Fine-tuned ModernBERT** component + severity classifier. Time-based split (train on older years, test on newer), tracked in MLflow
+- [x] Cost table: macro-F1 and $ / GPU-seconds per 1k complaints for zero-shot vs fine-tuned vs LLM
 - [ ] **GLiNER** extraction of component, failure mode, injury and conditions (speed, weather). Hand-label ~300 complaints for span F1
 - [ ] **bge-m3 embeddings** stored in pgvector, plus a `tsvector` column for keyword search
 - [ ] **Clustering:** HDBSCAN over embeddings within each make / model / component group, so each cluster is a candidate defect. Each cluster gets a short label made from its top terms
