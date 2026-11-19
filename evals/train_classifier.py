@@ -17,6 +17,8 @@ from typing import Any
 import psycopg
 
 from earlyrecall.config import Settings
+from earlyrecall.enrich.classify import MAX_LEN, SEVERITY, decode
+from earlyrecall.enrich.classify import MODEL_DIR as OUT
 from earlyrecall.enrich.labels import component_label
 from evals.classify_baseline import LABELS, TEST_SET
 
@@ -24,7 +26,6 @@ CACHE = Path("data/cache/classify")  # git-ignored; rebuilt with --prepare
 TRAIN, VAL = CACHE / "train.jsonl", CACHE / "val.jsonl"
 # train starts 2017: older years have almost no driver-assist (FCA, lane, back-over) complaints
 SPLITS = {TRAIN: ("2017-01-01", "2021-12-31", 150_000), VAL: ("2022-01-01", "2022-12-31", 5_000)}
-SEVERITY = ["SEV:CRASH", "SEV:FIRE", "SEV:INJURY", "SEV:DEATH"]
 # Driver-assist complaints grew after 2021 (FCA is ~6% of test, <1% of 2017-2021), so training
 # takes every one of them first (~3.5k) and fills the rest at random. Validation is not boosted.
 BOOST = ["FORWARD COLLISION AVOIDANCE", "LANE DEPARTURE", "BACK OVER PREVENTION"]
@@ -40,15 +41,6 @@ def encode(labels: list[str], vocab: list[str]) -> list[float]:
     """Multi-hot target vector for BCE loss."""
     on = set(labels)
     return [1.0 if lb in on else 0.0 for lb in vocab]
-
-
-def decode(probs: list[float], vocab: list[str], threshold: float = 0.5) -> set[str]:
-    """Labels at or above threshold; if no component passes, the most likely component."""
-    out = {lb for lb, p in zip(vocab, probs, strict=True) if p >= threshold}
-    comps = [i for i, lb in enumerate(vocab) if lb not in SEVERITY]
-    if not out.intersection(vocab[i] for i in comps):
-        out.add(vocab[max(comps, key=lambda i: probs[i])])
-    return out
 
 
 def sample(
@@ -109,8 +101,6 @@ def load(path: Path) -> list[dict[str, Any]]:
 
 
 BASE_MODEL = "answerdotai/ModernBERT-base"
-OUT = Path("models/modernbert-components")  # git-ignored
-MAX_LEN = 256
 
 
 def train(limit: int | None, epochs: float, out: Path) -> None:

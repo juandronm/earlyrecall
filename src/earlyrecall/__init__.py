@@ -17,6 +17,8 @@ def main(argv: list[str] | None = None) -> None:
     )
     embed = commands.add_parser("embed", help="bge-m3 embeddings for complaints that have none")
     embed.add_argument("--limit", type=int, help="embed at most N complaints (smoke run)")
+    classify = commands.add_parser("classify", help="component + severity labels (ModernBERT)")
+    classify.add_argument("--limit", type=int, help="label at most N complaints (smoke run)")
     args = parser.parse_args(argv)
 
     if args.command == "ingest":
@@ -24,14 +26,20 @@ def main(argv: list[str] | None = None) -> None:
         from earlyrecall.ingest.nhtsa import ingest_nhtsa
 
         ingest_nhtsa(backfill=args.backfill)
-    elif args.command == "embed":
+    elif args.command in ("embed", "classify"):
         import psycopg
 
         from earlyrecall.config import Settings
-        from earlyrecall.enrich.embed import embed_pending, load_bge_m3
 
         url = Settings().database_url.replace("+psycopg", "", 1)
         with psycopg.connect(url, autocommit=True) as conn:  # each chunk commits on its own
-            embed_pending(conn, load_bge_m3(), limit=args.limit)
+            if args.command == "embed":
+                from earlyrecall.enrich.embed import embed_pending, load_bge_m3
+
+                embed_pending(conn, load_bge_m3(), limit=args.limit)
+            else:
+                from earlyrecall.enrich.classify import classify_pending, load_classifier
+
+                classify_pending(conn, load_classifier(), limit=args.limit)
     else:
         print(f"earlyrecall {__version__}")

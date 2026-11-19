@@ -81,6 +81,7 @@ uv run alembic upgrade head      # create the tables
 uv run earlyrecall ingest --backfill   # full NHTSA history (~400 MB download, ~1 min to load)
 uv run earlyrecall ingest        # daily: fresh files, adds only new rows
 uv run --extra ml earlyrecall embed   # bge-m3 embeddings, only for new complaints (full run ~2.7 h on an RTX 4060, resumable)
+uv run --extra ml earlyrecall classify   # ModernBERT component + severity labels, only for unlabeled complaints (resumable)
 uv run pytest                    # DB tests skip when Postgres is not running
 ```
 
@@ -91,7 +92,7 @@ Every number in this table is measured, never estimated. A dash means not measur
 | Layer | Metric | Ground truth | Result |
 |---|---|---|---|
 | Signal detection (backtest 2019–2024) | Recall@N, median lead time (weeks), false alarms per week | NHTSA recall database | — |
-| Classification | Macro-F1 and cost per 1k complaints: fine-tuned vs zero-shot vs LLM | NHTSA `components` | ModernBERT 0.720 at 5.5 GPU-s, Qwen3-8B 0.532 at 721 GPU-s, bart-mnli 0.488 at 223 GPU-s (table below) |
+| Classification | Macro-F1 and cost per 1k complaints: fine-tuned vs zero-shot vs LLM | NHTSA `components` | ModernBERT 0.720 at 3.3 GPU-s, Qwen3-8B 0.532 at 721 GPU-s, bart-mnli 0.488 at 223 GPU-s (table below) |
 | NER | Span F1 | ~300 hand-labeled complaints | — |
 | Retrieval | nDCG@10, Recall@20, with and without reranker / ColQwen2 | Recall-to-complaint links | — |
 | Brief quality | Citation precision, faithfulness (judge vs humans, Cohen's κ) | ~50 human labels | — |
@@ -106,7 +107,7 @@ Measured on the same 2,000 complaints from 2023–2024 (`evals/data/classify_tes
 |---|---|---|---|---|
 | bart-large-mnli (zero-shot, top-1) | 0.488 | 0.498 | 0.587 | 222.7 |
 | Qwen3-8B (prompted, 1–3 labels) | 0.532 | 0.525 | 0.830 | 721.3 |
-| **ModernBERT-base (fine-tuned, multi-label)** | **0.720** | **0.757** | **0.884** | **5.5** |
+| **ModernBERT-base (fine-tuned, multi-label)** | **0.720** | **0.757** | **0.883** | **3.3** |
 
 The scores cover component labels only. Macro-F1 leaves out labels with fewer than 20 test examples. Hit rate is the share of complaints where at least one predicted label is correct.
 
