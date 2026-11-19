@@ -81,7 +81,7 @@ uv run alembic upgrade head      # create the tables
 uv run earlyrecall ingest --backfill   # full NHTSA history (~400 MB download, ~1 min to load)
 uv run earlyrecall ingest        # daily: fresh files, adds only new rows
 uv run --extra ml earlyrecall embed   # bge-m3 embeddings, only for new complaints (full run ~2.7 h on an RTX 4060, resumable)
-uv run --extra ml earlyrecall classify   # ModernBERT component + severity labels, only for unlabeled complaints (resumable)
+uv run --extra ml earlyrecall classify   # component + severity labels: NHTSA's own, ModernBERT only where NHTSA has none (~4%); resumable, ~10 min
 uv run pytest                    # DB tests skip when Postgres is not running
 ```
 
