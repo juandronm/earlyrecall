@@ -1,4 +1,4 @@
-"""Component + severity labels from the fine-tuned ModernBERT (evals/train_classifier.py)."""
+"""Component + severity labels per complaint: NHTSA's own where it has them, else ModernBERT."""
 
 from collections.abc import Callable
 from pathlib import Path
@@ -8,6 +8,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from earlyrecall.enrich.batch import process_pending
+from earlyrecall.enrich.labels import component_label
 
 MODEL_DIR = Path("models/modernbert-components")  # git-ignored; written by evals.train_classifier
 MAX_LEN = 256  # the length the model was trained at
@@ -68,22 +69,46 @@ def load_classifier(path: Path = MODEL_DIR, batch: int = 64) -> Predict:
     return predict
 
 
+# NHTSA's own labels and flags for one chunk; severity order matches SEVERITY
+GOLD = """
+    SELECT odino, array_agg(component),
+           ARRAY[bool_or(crash), bool_or(fire), max(injured) > 0, max(deaths) > 0]
+    FROM complaints WHERE odino = ANY(%s) GROUP BY odino"""
+
+
 def classify_pending(conn: psycopg.Connection, predict: Predict, **kw: Any) -> int:
-    """Label complaints that have no components yet. `kw` goes to `process_pending`."""
+    """Label complaints that have no components yet. `kw` goes to `process_pending`.
+
+    NHTSA's own component labels and severity flags win: the model only fills components for
+    complaints NHTSA left unlabeled (~4%), and severity always comes from the flags.
+    """
     # shortcut: a retrained model in the same folder keeps this version; relabel by setting
     # components to NULL. Upgrade to a weights hash if models get retrained often.
-    versions = Jsonb({"classifier": MODEL_DIR.name})
+    by_nhtsa, by_model = Jsonb({"classifier": "nhtsa"}), Jsonb({"classifier": MODEL_DIR.name})
 
     def work(rows: list[tuple[str, str]]) -> list[tuple[Any, ...]]:
-        labels = predict([text for _, text in rows])
+        gold = {
+            odino: (sorted({lb for c in comps if (lb := component_label(c))}), flags)
+            for odino, comps, flags in conn.execute(GOLD, ([odino for odino, _ in rows],))
+        }
+        unlabeled = [(odino, text) for odino, text in rows if not gold[odino][0]]
+        guessed = predict([text for _, text in unlabeled]) if unlabeled else []
+        model = {
+            odino: sorted(lb - set(SEVERITY))
+            for (odino, _), lb in zip(unlabeled, guessed, strict=True)
+        }
         return [
             (
                 odino,
-                sorted(lb - set(SEVERITY)),
-                sorted(s.removeprefix("SEV:").lower() for s in lb & set(SEVERITY)),
-                versions,
+                model.get(odino) or gold[odino][0],
+                [
+                    s.removeprefix("SEV:").lower()
+                    for s, f in zip(SEVERITY, gold[odino][1], strict=True)
+                    if f
+                ],
+                by_model if odino in model else by_nhtsa,
             )
-            for (odino, _), lb in zip(rows, labels, strict=True)
+            for odino, _ in rows
         ]
 
     return process_pending(conn, "components", UPSERT, work, **kw)
