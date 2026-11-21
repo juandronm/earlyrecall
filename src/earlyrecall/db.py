@@ -9,7 +9,17 @@ from datetime import date, datetime
 from typing import Any
 
 from pgvector.sqlalchemy import HALFVEC
-from sqlalchemy import Computed, Date, DateTime, Index, MetaData, SmallInteger, Text, func
+from sqlalchemy import (
+    Computed,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    MetaData,
+    SmallInteger,
+    Text,
+    func,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -20,6 +30,7 @@ class Base(DeclarativeBase):
             "ix": "ix_%(table_name)s_%(column_0_N_name)s",
             "uq": "uq_%(table_name)s_%(column_0_N_name)s",
             "pk": "pk_%(table_name)s",
+            "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
         }
     )
 
@@ -124,3 +135,35 @@ class ComplaintEnrichment(Base):
         ),
         Index(None, "tsv", postgresql_using="gin"),
     )
+
+
+class Cluster(Base):
+    """One candidate defect: similar complaints within one make / model / component.
+
+    Holds only the latest build (`earlyrecall cluster` replaces every row). The backtest builds
+    its own clusters in memory per as-of date and never reads these tables.
+    """
+
+    __tablename__ = "clusters"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    make: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(Text)
+    component: Mapped[str] = mapped_column(Text)
+    label: Mapped[str] = mapped_column(Text)  # top terms, e.g. "pedal / floor / brakes"
+    size: Mapped[int]
+    as_of: Mapped[date] = mapped_column(Date)
+    built_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index(None, "make", "model", "component"),)
+
+
+class ClusterMember(Base):
+    """Complaint -> cluster. A complaint with two components can sit in two clusters."""
+
+    __tablename__ = "cluster_members"
+
+    cluster_id: Mapped[int] = mapped_column(
+        ForeignKey("clusters.id", ondelete="CASCADE"), primary_key=True
+    )
+    odino: Mapped[str] = mapped_column(Text, primary_key=True, index=True)
