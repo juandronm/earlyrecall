@@ -6,10 +6,10 @@ the backtest can call it for any past date. A cluster needs no stable id across 
 weekly history is the visible dates of its member complaints.
 """
 
+import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import date
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -22,7 +22,6 @@ MIN_GROUP = 10  # shortcut: smaller groups are not clustered; count them whole i
 MIN_CLUSTER = 5  # fewest similar complaints that make a candidate defect
 PCA_DIMS = 32  # HDBSCAN is slow and weak in 1024 dims
 N_TERMS = 4
-CACHE = Path("data/cache/embeddings.f16")  # git-ignored; rewritten by every load_corpus
 
 VECTORS = """
     SELECT odino, embedding FROM complaint_enrichment
@@ -54,16 +53,24 @@ class Corpus:
     cache: dict[Group, tuple[int, np.ndarray]] = field(default_factory=dict)
 
 
-def load_corpus(conn: psycopg.Connection, path: Path = CACHE, start_after: str = "") -> Corpus:
-    """Every embedded, labeled complaint, read from Postgres in one pass."""
+def load_corpus(conn: psycopg.Connection, start_after: str = "") -> Corpus:
+    """Every embedded, labeled complaint, read from Postgres in one pass.
+
+    On an idle connection this sets REPEATABLE READ, so the count, the rows and the groups
+    come from one snapshot even while `earlyrecall embed` is committing new rows.
+    """
+    if conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE:
+        conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
     register_vector(conn)
     (n,) = conn.execute(
         "SELECT count(*) FROM complaint_enrichment"
         " WHERE embedding IS NOT NULL AND components IS NOT NULL AND odino > %s",
         (start_after,),
     ).fetchone()  # type: ignore[misc]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    vectors = np.lib.format.open_memmap(path, "w+", np.float16, (max(n, 1), EMBED_DIM))
+    # an unnamed temp file per run (~4 GB): runs can't overwrite each other's vectors, it stays
+    # out of the OneDrive-synced repo, and the OS deletes it when the process ends
+    tmp = tempfile.TemporaryFile()  # noqa: SIM115 - must outlive this function, as the memmap
+    vectors = np.memmap(tmp, np.float16, "w+", shape=(max(n, 1), EMBED_DIM))
     odinos = []
     with conn.cursor(name="corpus") as cur:  # server-side: rows stream, never all in memory
         cur.itersize = 10_000
@@ -71,7 +78,6 @@ def load_corpus(conn: psycopg.Connection, path: Path = CACHE, start_after: str =
         for i, (odino, v) in enumerate(cur):
             vectors[i] = v.to_numpy()
             odinos.append(odino)
-    vectors.flush()
     row = {o: i for i, o in enumerate(odinos)}
 
     members: dict[Group, list[tuple[int, date]]] = {}
@@ -96,7 +102,11 @@ def cluster_ids(vectors: np.ndarray) -> np.ndarray:
 
     dims = min(PCA_DIMS, len(vectors) - 1)
     reduced = PCA(dims, random_state=0).fit_transform(vectors.astype(np.float32))
-    return HDBSCAN(min_cluster_size=MIN_CLUSTER, copy=True).fit_predict(reduced)
+    ids = HDBSCAN(min_cluster_size=MIN_CLUSTER, copy=True).fit_predict(reduced)
+    if (ids == -1).all():  # by default HDBSCAN never returns the whole group as one cluster
+        single = HDBSCAN(min_cluster_size=MIN_CLUSTER, copy=True, allow_single_cluster=True)
+        ids = single.fit_predict(reduced)
+    return ids
 
 
 def build_clusters(corpus: Corpus, as_of: date) -> list[dict[str, Any]]:
