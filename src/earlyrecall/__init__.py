@@ -35,10 +35,10 @@ def main(argv: list[str] | None = None) -> None:
         import psycopg
 
         from earlyrecall.config import Settings
-        from earlyrecall.enrich.cluster import build_clusters, save_clusters
+        from earlyrecall.enrich.cluster import label_clusters, load_corpus, save_clusters
 
         with psycopg.connect(Settings().database_url.replace("+psycopg", "", 1)) as conn:
-            clusters = build_clusters(conn, args.as_of)
+            clusters = label_clusters(conn, load_corpus(conn), args.as_of)
             save_clusters(conn, args.as_of, clusters)
         print(f"{len(clusters):,} clusters as of {args.as_of}")
     elif args.command in ("embed", "classify"):
