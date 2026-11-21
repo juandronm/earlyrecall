@@ -1,5 +1,4 @@
 from datetime import date
-from pathlib import Path
 
 import numpy as np
 import psycopg
@@ -7,7 +6,14 @@ import pytest
 
 from earlyrecall.db import EMBED_DIM
 from earlyrecall.enrich import cluster
-from earlyrecall.enrich.cluster import cluster_ids, label_clusters, load_corpus, top_terms
+from earlyrecall.enrich.cluster import (
+    MIN_CLUSTER,
+    Corpus,
+    cluster_ids,
+    label_clusters,
+    load_corpus,
+    top_terms,
+)
 
 pytest.importorskip("sklearn")
 
@@ -33,10 +39,47 @@ def test_two_failures_become_two_labeled_clusters() -> None:
     assert "driving" not in labels[int(ids[0])]  # shared by the whole group: not a label term
 
 
-@pytest.mark.db
+def test_one_failure_across_the_whole_group_is_still_a_cluster() -> None:
+    ids = cluster_ids(blob(0, 12, np.random.default_rng(0)))
+    assert (ids == 0).sum() >= MIN_CLUSTER
+
+
 def test_build_sees_only_published_complaints_and_reuses_unchanged_groups(
-    pg: psycopg.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    rng = np.random.default_rng(0)
+    vectors = np.vstack([blob(0, 12, rng), blob(1, 12, rng)]).astype(np.float16)
+    brakes, airbags = ("MAKE", "MODEL", "SERVICE BRAKES"), ("MAKE", "MODEL", "AIR BAGS")
+
+    def dates(day: str, n: int) -> np.ndarray:
+        return np.array([day] * n, dtype="datetime64[D]")
+
+    # brakes: both failures, published in January, rows shuffled so the cluster ids must be
+    # put back on the right complaints; airbags: published only in March
+    shuffled = rng.permutation(24).astype(np.int32)
+    corpus = Corpus(
+        np.array([f"O{i:02d}" for i in range(24)], dtype=object),
+        vectors,
+        {
+            brakes: (shuffled, dates("2022-01-05", 24)),
+            airbags: (np.arange(12, dtype=np.int32), dates("2022-03-01", 12)),
+        },
+    )
+
+    feb = cluster.build_clusters(corpus, date(2022, 2, 1))
+    assert [c["component"] for c in feb] == ["SERVICE BRAKES"] * 2
+    for c in feb:  # each cluster holds one failure only
+        assert len({int(o[1:]) < 12 for o in c["odinos"]}) == 1
+
+    calls = []
+    monkeypatch.setattr(cluster, "cluster_ids", lambda v: calls.append(len(v)) or np.zeros(len(v)))
+    april = cluster.build_clusters(corpus, date(2022, 4, 1))
+    assert calls == [12]  # only the airbag group is new; the brake group comes from the cache
+    assert sorted(c["component"] for c in april) == ["AIR BAGS"] + ["SERVICE BRAKES"] * 2
+
+
+@pytest.mark.db
+def test_load_corpus_groups_labeled_complaints_and_labels_clusters(pg: psycopg.Connection) -> None:
     rng = np.random.default_rng(0)
     vectors = np.vstack([blob(0, 12, rng), blob(1, 12, rng)])
     # 12 brake complaints published in January, 12 airbag ones only in March
@@ -59,21 +102,15 @@ def test_build_sees_only_published_complaints_and_reuses_unchanged_groups(
         "INSERT INTO complaint_enrichment (odino, components, embedding) VALUES (%s, %s, %s)",
         [(o, [comp], str(v.tolist())) for (o, _, _, comp), v in zip(rows, vectors, strict=True)],
     )
-    corpus = load_corpus(pg, tmp_path / "vectors.f16", start_after=START)
+    corpus = load_corpus(pg, start_after=START)
     assert set(corpus.groups) == {
         ("TESTMAKE", "TESTMODEL", "SERVICE BRAKES"),
         ("TESTMAKE", "TESTMODEL", "AIR BAGS"),
     }
 
     feb = label_clusters(pg, corpus, date(2022, 2, 1))
-    assert [(c["component"], len(c["odinos"])) for c in feb] == [("SERVICE BRAKES", 12)]
-    assert "brake" in feb[0]["label"]
-
-    calls = []
-    monkeypatch.setattr(cluster, "cluster_ids", lambda v: calls.append(len(v)) or np.zeros(len(v)))
-    april = cluster.build_clusters(corpus, date(2022, 4, 1))
-    assert calls == [12]  # only the airbag group is new; the brake group comes from the cache
-    assert sorted(c["component"] for c in april) == ["AIR BAGS", "SERVICE BRAKES"]
+    assert [c["component"] for c in feb] == ["SERVICE BRAKES"]  # airbags not published yet
+    assert len(feb[0]["odinos"]) >= MIN_CLUSTER and "brake" in feb[0]["label"]
 
 
 @pytest.mark.db
