@@ -20,6 +20,8 @@ def main(argv: list[str] | None = None) -> None:
     embed.add_argument("--limit", type=int, help="embed at most N complaints (smoke run)")
     classify = commands.add_parser("classify", help="component + severity labels (ModernBERT)")
     classify.add_argument("--limit", type=int, help="label at most N complaints (smoke run)")
+    extract = commands.add_parser("extract", help="GLiNER entities for complaints that have none")
+    extract.add_argument("--limit", type=int, help="extract at most N complaints (smoke run)")
     cluster = commands.add_parser("cluster", help="rebuild candidate-defect clusters (HDBSCAN)")
     cluster.add_argument(
         "--as-of", type=date.fromisoformat, default=date.today(), help="YYYY-MM-DD, default today"
@@ -41,7 +43,7 @@ def main(argv: list[str] | None = None) -> None:
             clusters = label_clusters(conn, load_corpus(conn), args.as_of)
             save_clusters(conn, args.as_of, clusters)
         print(f"{len(clusters):,} clusters as of {args.as_of}")
-    elif args.command in ("embed", "classify"):
+    elif args.command in ("embed", "classify", "extract"):
         import psycopg
 
         from earlyrecall.config import Settings
@@ -52,6 +54,10 @@ def main(argv: list[str] | None = None) -> None:
                 from earlyrecall.enrich.embed import embed_pending, load_bge_m3
 
                 embed_pending(conn, load_bge_m3(), limit=args.limit)
+            elif args.command == "extract":
+                from earlyrecall.enrich.extract import extract_pending, load_gliner
+
+                extract_pending(conn, load_gliner(), limit=args.limit)
             else:
                 from earlyrecall.enrich.classify import classify_pending, load_classifier
 
