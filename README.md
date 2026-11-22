@@ -82,6 +82,8 @@ uv run earlyrecall ingest --backfill   # full NHTSA history (~400 MB download, ~
 uv run earlyrecall ingest        # daily: fresh files, adds only new rows
 uv run --extra ml earlyrecall embed   # bge-m3 embeddings, only for new complaints (full run ~2.7 h on an RTX 4060, resumable)
 uv run --extra ml earlyrecall classify   # component + severity labels: NHTSA's own, ModernBERT only where NHTSA has none (~4%); resumable, ~10 min
+uv run --extra ml earlyrecall extract   # GLiNER entities (component, failure mode, injury, driving condition), only for new complaints; resumable
+uv run --extra ml earlyrecall cluster   # HDBSCAN candidate defects as of today, with top-terms labels
 uv run pytest                    # DB tests skip when Postgres is not running
 ```
 
@@ -149,10 +151,10 @@ Each phase ends with a **Done when** check. A phase is finished only when that c
 - [x] **Classification baseline:** zero-shot (bart-mnli) and a prompted Qwen3-8B, scored against the NHTSA `components` field as labels
 - [x] **Fine-tuned ModernBERT** component + severity classifier. Time-based split (train on older years, test on newer), tracked in MLflow. Components are scored on the test set; severity is not scored there yet
 - [x] Cost table: macro-F1 and $ / GPU-seconds per 1k complaints for zero-shot vs fine-tuned vs LLM
-- [ ] **GLiNER** extraction of component, failure mode, injury and conditions (speed, weather). Hand-label ~300 complaints for span F1
-- [ ] **bge-m3 embeddings** stored in pgvector, plus a `tsvector` column for keyword search
-- [ ] **Clustering:** HDBSCAN over embeddings within each make / model / component group, so each cluster is a candidate defect. Each cluster gets a short label made from its top terms
-- [ ] Enrichment runs as a batch job that only processes new rows
+- [ ] **GLiNER** extraction of component, failure mode, injury and conditions (speed, weather). Hand-label ~300 complaints for span F1 (`evals/ner_eval.py --draft` writes model output to correct by hand)
+- [x] **bge-m3 embeddings** stored in pgvector, plus a `tsvector` column for keyword search
+- [x] **Clustering:** HDBSCAN over embeddings within each make / model / component group, so each cluster is a candidate defect. Each cluster gets a short label made from its top terms
+- [x] Enrichment runs as a batch job that only processes new rows
 
 **Done when:** every complaint has a component label, extracted entities and an embedding, and the classifier cost table is filled in with measured numbers.
 
