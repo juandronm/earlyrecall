@@ -1,11 +1,14 @@
 """Span F1 of GLiNER against hand-labeled complaints.
 
     uv run --extra ml python -m evals.ner_eval --draft   # write ner_gold.jsonl to hand-correct
+    uv run python -m evals.ner_eval --fill               # add start/end to hand-added entities
     uv run --extra ml python -m evals.ner_eval           # score against the corrected file
 
 The gold set is the first N complaints of the classifier test set (2023-2024). Each line is
 {"odino", "text", "entities": [{"start", "end", "label", "text"}]}: fix spans and labels by hand,
 delete wrong ones, add missed ones. A span counts only on an exact (start, end, label) match.
+A hand-added entity can be just {"label", "text"}: --fill puts it at the first place its text
+appears that no other entity covers. Set start/end by hand when it means a later occurrence.
 """
 
 import argparse
@@ -55,11 +58,39 @@ def gold_spans(row: dict[str, Any]) -> set[Span]:
     return spans(row["entities"])
 
 
+def fill_offsets(row: dict[str, Any]) -> None:
+    """Give entities without start/end the first occurrence of their text not already taken."""
+    taken = [(e["start"], e["end"]) for e in row["entities"] if "start" in e]
+    for e in row["entities"]:
+        if "start" in e:
+            continue
+        i = row["text"].find(e["text"])
+        while i >= 0 and any(a < i + len(e["text"]) and i < b for a, b in taken):
+            i = row["text"].find(e["text"], i + 1)
+        if i < 0:
+            raise SystemExit(f"odino {row['odino']}: no free {e['text']!r} in the text")
+        e["start"], e["end"] = i, i + len(e["text"])
+        taken.append((e["start"], e["end"]))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--draft", action="store_true", help="write model output to hand-correct")
+    parser.add_argument("--fill", action="store_true", help="add offsets to hand-added entities")
     parser.add_argument("-n", type=int, default=300)
     args = parser.parse_args()
+
+    if args.fill:
+        rows = [json.loads(line) for line in GOLD.open(encoding="utf-8")]
+        for r in rows:
+            fill_offsets(r)
+            gold_spans(r)
+        tmp = GOLD.with_suffix(".tmp")  # write aside, then swap, so a crash never truncates labels
+        tmp.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        tmp.replace(GOLD)
+        print(f"filled offsets in {GOLD}")
+        return
+
     extract = load_gliner()
 
     if args.draft:

@@ -1,6 +1,6 @@
 import pytest
 
-from evals.ner_eval import gold_spans, span_f1
+from evals.ner_eval import fill_offsets, gold_spans, span_f1
 
 
 def test_span_f1_exact_match_only() -> None:
@@ -26,3 +26,24 @@ def test_gold_spans_rejects_offsets_that_miss_the_text() -> None:
     row["entities"][0]["end"] = 10  # off by one
     with pytest.raises(SystemExit, match="odino 1"):
         gold_spans(row)
+
+
+def test_fill_offsets_skips_taken_occurrences() -> None:
+    row = {
+        "odino": "1",
+        "text": "brake failed, then brake failed again",
+        "entities": [
+            {"start": 0, "end": 5, "label": "vehicle component", "text": "brake"},
+            {"label": "vehicle component", "text": "brake"},  # hand-added: must land on the 2nd
+            {"label": "failure mode", "text": "failed again"},
+        ],
+    }
+    fill_offsets(row)
+    assert gold_spans(row) == {
+        (0, 5, "vehicle component"),
+        (19, 24, "vehicle component"),
+        (25, 37, "failure mode"),
+    }
+    row["entities"].append({"label": "vehicle component", "text": "brake"})  # no 3rd "brake"
+    with pytest.raises(SystemExit, match="no free 'brake'"):
+        fill_offsets(row)
