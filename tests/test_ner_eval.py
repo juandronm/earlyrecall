@@ -31,19 +31,19 @@ def test_gold_spans_rejects_offsets_that_miss_the_text() -> None:
 def test_fill_offsets_skips_taken_occurrences() -> None:
     row = {
         "odino": "1",
-        "text": "brake failed, then brake failed again",
+        "text": "brakes failed, then brake failed again",
         "entities": [
-            {"start": 0, "end": 5, "label": "vehicle component", "text": "brake"},
-            {"label": "vehicle component", "text": "brake"},  # hand-added: must land on the 2nd
+            {"start": 0, "end": 6, "label": "vehicle component", "text": "brakes"},
+            {"label": "vehicle component", "text": "brake"},  # whole word: not inside "brakes"
             {"label": "failure mode", "text": "failed again"},
         ],
     }
     fill_offsets(row)
     assert gold_spans(row) == {
-        (0, 5, "vehicle component"),
-        (19, 24, "vehicle component"),
-        (25, 37, "failure mode"),
+        (0, 6, "vehicle component"),
+        (20, 25, "vehicle component"),
+        (26, 38, "failure mode"),
     }
-    row["entities"].append({"label": "vehicle component", "text": "brake"})  # no 3rd "brake"
+    row["entities"].append({"label": "vehicle component", "text": "brake"})  # no 2nd free "brake"
     with pytest.raises(SystemExit, match="no free 'brake'"):
         fill_offsets(row)
