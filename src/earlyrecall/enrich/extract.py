@@ -34,12 +34,18 @@ def load_gliner(batch: int = 32) -> Extract:
     def extract(texts: list[str]) -> list[list[Entity]]:
         # shortcut: GLiNER reads ~384 words, so entities past that are missed; chunk the text
         # with offsets if long complaints turn out to matter
-        out = model.inference(texts, LABELS, threshold=THRESHOLD, batch_size=batch)
+        # shortest first, so each batch pads to a similar length; results go back in input order
+        order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
+        found = model.inference(
+            [texts[i] for i in order], LABELS, threshold=THRESHOLD, batch_size=batch
+        )
+        out: list[list[Entity]] = [[] for _ in texts]
         keep = ("text", "label", "start", "end")
-        return [
-            [{**{k: e[k] for k in keep}, "score": round(float(e["score"]), 3)} for e in ents]
-            for ents in out
-        ]
+        for i, ents in zip(order, found, strict=True):
+            out[i] = [
+                {**{k: e[k] for k in keep}, "score": round(float(e["score"]), 3)} for e in ents
+            ]
+        return out
 
     return extract
 

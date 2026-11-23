@@ -1,6 +1,6 @@
 import pytest
 
-from evals.ner_eval import span_f1
+from evals.ner_eval import gold_spans, span_f1
 
 
 def test_span_f1_exact_match_only() -> None:
@@ -17,3 +17,12 @@ def test_span_f1_exact_match_only() -> None:
     }
     assert s["failure mode"]["f1"] == 0.0
     assert s["driving condition"] == {"precision": 0.0, "recall": 0.0, "f1": 0.0, "support": 0}
+
+
+def test_gold_spans_rejects_offsets_that_miss_the_text() -> None:
+    row = {"odino": "1", "text": "the brake failed", "entities": []}
+    row["entities"] = [{"start": 4, "end": 9, "label": "vehicle component", "text": "brake"}]
+    assert gold_spans(row) == {(4, 9, "vehicle component")}
+    row["entities"][0]["end"] = 10  # off by one
+    with pytest.raises(SystemExit, match="odino 1"):
+        gold_spans(row)
