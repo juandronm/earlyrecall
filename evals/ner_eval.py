@@ -47,6 +47,14 @@ def spans(entities: list[dict[str, Any]]) -> set[Span]:
     return {(e["start"], e["end"], e["label"]) for e in entities}
 
 
+def gold_spans(row: dict[str, Any]) -> set[Span]:
+    """Spans of one hand-labeled row; stops on offsets that do not cover the entity's text."""
+    for e in row["entities"]:
+        if row["text"][e["start"] : e["end"]] != e["text"]:
+            raise SystemExit(f"odino {row['odino']}: offsets {e['start']}-{e['end']} miss {e!r}")
+    return spans(row["entities"])
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--draft", action="store_true", help="write model output to hand-correct")
@@ -67,14 +75,17 @@ def main() -> None:
         return
 
     rows = [json.loads(line) for line in GOLD.open(encoding="utf-8")]
+    gold = [gold_spans(r) for r in rows]  # check hand labels before spending GPU time
+    texts = [r["text"] for r in rows]
+    extract(texts[:32])  # warm up CUDA so the timing below is steady-state
     t0 = time.perf_counter()
-    pred = extract([r["text"] for r in rows])
+    pred = extract(texts)
     seconds = time.perf_counter() - t0
     report = {
         "model": MODEL,
         "n": len(rows),
         "gpu_s_per_1k": 1000 * seconds / len(rows),
-        "scores": span_f1([spans(r["entities"]) for r in rows], [spans(p) for p in pred]),
+        "scores": span_f1(gold, [spans(p) for p in pred]),
     }
     REPORT.write_text(json.dumps(report, indent=2))
     print(json.dumps(report, indent=2))
