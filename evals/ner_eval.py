@@ -124,7 +124,7 @@ def main() -> None:
         print(f"wrote {len(rows)} drafts to {GOLD}: correct them by hand, then run without --draft")
         return
 
-    rows = [json.loads(line) for line in GOLD.open(encoding="utf-8")]
+    rows = [json.loads(line) for line in GOLD.open(encoding="utf-8")][: args.n]  # -n 100 while only rows 1-100 are corrected
     gold = [gold_spans(r) for r in rows]  # check hand labels before spending GPU time
     texts = [r["text"] for r in rows]
     extract(texts[:32])  # warm up CUDA so the timing below is steady-state
