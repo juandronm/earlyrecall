@@ -9,10 +9,26 @@ The gold set is the first N complaints of the classifier test set (2023-2024). E
 delete wrong ones, add missed ones. A span counts only on an exact (start, end, label) match.
 A hand-added entity can be just {"label", "text"}: --fill puts it at the first place its text
 appears that no other entity covers. Set start/end by hand when it means a later occurrence.
+
+Labeling rules (exact-match scoring punishes inconsistency, so apply them to every row):
+- Spans leave out leading articles and possessives: "brake pedal", not "the brake pedal".
+- vehicle component: a physical part or system of the vehicle ("brake pedal", "air bag").
+  Recall campaign references such as "24V404000 (Electrical System)" are not components.
+- failure mode: what went wrong, without the part ("went to the floor", "stalled",
+  "caught fire"). The part gets its own vehicle component span.
+- injury: harm to a person ("whiplash", "burns"). A crash with nobody hurt is not one.
+- driving condition: speed, road, weather or maneuver ("at 65 mph", "on the highway",
+  "in the rain", "while turning left"). Plain "while driving" is not one.
+- A crash is an outcome, not a failure mode.
+- Every mention is labeled, not just the first one. Hypotheticals ("could cause a fire") are not.
+- Warning lights count as vehicle components ("check engine light"); dashboard messages do not.
+- Spans never overlap; when two would, keep the more specific one ("no brakes" is one
+  failure mode, not a failure mode plus a component).
 """
 
 import argparse
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -59,18 +75,21 @@ def gold_spans(row: dict[str, Any]) -> set[Span]:
 
 
 def fill_offsets(row: dict[str, Any]) -> None:
-    """Give entities without start/end the first occurrence of their text not already taken."""
+    """Give entities without start/end the first whole-word occurrence of their text not taken."""
     taken = [(e["start"], e["end"]) for e in row["entities"] if "start" in e]
     for e in row["entities"]:
         if "start" in e:
             continue
-        i = row["text"].find(e["text"])
-        while i >= 0 and any(a < i + len(e["text"]) and i < b for a, b in taken):
-            i = row["text"].find(e["text"], i + 1)
-        if i < 0:
+        word = re.compile(rf"(?<!\w){re.escape(e['text'])}(?!\w)")  # "brake" never inside "brakes"
+        free = (
+            m
+            for m in word.finditer(row["text"])
+            if not any(a < m.end() and m.start() < b for a, b in taken)
+        )
+        if (m := next(free, None)) is None:
             raise SystemExit(f"odino {row['odino']}: no free {e['text']!r} in the text")
-        e["start"], e["end"] = i, i + len(e["text"])
-        taken.append((e["start"], e["end"]))
+        e["start"], e["end"] = m.span()
+        taken.append(m.span())
 
 
 def main() -> None:
@@ -105,7 +124,7 @@ def main() -> None:
         print(f"wrote {len(rows)} drafts to {GOLD}: correct them by hand, then run without --draft")
         return
 
-    rows = [json.loads(line) for line in GOLD.open(encoding="utf-8")]
+    rows = [json.loads(line) for line in GOLD.open(encoding="utf-8")][: args.n]  # -n 100 while only rows 1-100 are corrected
     gold = [gold_spans(r) for r in rows]  # check hand labels before spending GPU time
     texts = [r["text"] for r in rows]
     extract(texts[:32])  # warm up CUDA so the timing below is steady-state
