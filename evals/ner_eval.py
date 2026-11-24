@@ -20,7 +20,12 @@ Labeling rules (exact-match scoring punishes inconsistency, so apply them to eve
 - driving condition: speed, road, weather or maneuver ("at 65 mph", "on the highway",
   "in the rain", "while turning left"). Plain "while driving" is not one.
 - A crash is an outcome, not a failure mode.
-- Every mention is labeled, not just the first one. Hypotheticals ("could cause a fire") are not.
+- Every mention is labeled, not just the first one. Hypotheticals ("could cause a fire") are not:
+  in a hypothetical clause, label the parts but not the failure, injury or condition.
+- Child car seats are equipment, not vehicle parts: label their failures, not their parts.
+  The vehicle's own belts and seats stay components.
+- Questions from the NHTSA complaint form ("Were there any warning lamps, ...") are
+  template text, not mentions. Label only the owner's answers.
 - Warning lights count as vehicle components ("check engine light"); dashboard messages do not.
 - Spans never overlap; when two would, keep the more specific one ("no brakes" is one
   failure mode, not a failure mode plus a component).
