@@ -95,7 +95,7 @@ Every number in this table is measured, never estimated. A dash means not measur
 |---|---|---|---|
 | Signal detection (backtest 2019–2024) | Recall@N, median lead time (weeks), false alarms per week | NHTSA recall database | — |
 | Classification | Macro-F1 and cost per 1k complaints: fine-tuned vs zero-shot vs LLM | NHTSA `components` | ModernBERT 0.720 at 3.3 GPU-s, Qwen3-8B 0.532 at 721 GPU-s, bart-mnli 0.488 at 223 GPU-s (table below) |
-| NER | Span F1 | ~300 hand-labeled complaints | — |
+| NER | Span F1 (exact match) | 300 hand-labeled complaints | GLiNER-medium zero-shot 0.387 (P 0.756, R 0.260) at 15.0 GPU-s; component 0.573, failure mode 0.039, injury 0.424, driving condition 0.120 |
 | Retrieval | nDCG@10, Recall@20, with and without reranker / ColQwen2 | Recall-to-complaint links | — |
 | Brief quality | Citation precision, faithfulness (judge vs humans, Cohen's κ) | ~50 human labels | — |
 | Agents | False alarms with and without the skeptic agent | Backtest | — |
