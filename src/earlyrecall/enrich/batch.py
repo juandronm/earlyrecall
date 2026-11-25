@@ -36,8 +36,8 @@ def process_pending(
 ) -> int:
     """Run `work` on complaints whose `column` is NULL, in odino order. Returns how many were done.
 
-    Each chunk runs in its own `conn.transaction()`: a commit on an autocommit connection,
-    a savepoint inside the caller's transaction otherwise (tests roll everything back).
+    Each chunk runs in its own `conn.transaction()`: a savepoint if a transaction is already
+    open (the test fixture opens one, then rolls everything back), a commit otherwise.
     """
     pending = sql.SQL(PENDING).format(column=sql.Identifier(column))
     done, last, t0 = 0, start_after, time.perf_counter()
