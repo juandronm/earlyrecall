@@ -15,6 +15,9 @@ def pg() -> Iterator[psycopg.Connection]:
         )
     except psycopg.OperationalError:
         pytest.skip("Postgres not reachable (docker compose up -d)")
+    # open the outer transaction now: otherwise a test's first conn.transaction() is the
+    # outermost block and COMMITs to the real database instead of using a savepoint
+    conn.execute("SELECT 1")
     try:
         yield conn
     finally:
