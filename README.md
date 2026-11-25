@@ -151,7 +151,7 @@ Each phase ends with a **Done when** check. A phase is finished only when that c
 - [x] **Classification baseline:** zero-shot (bart-mnli) and a prompted Qwen3-8B, scored against the NHTSA `components` field as labels
 - [x] **Fine-tuned ModernBERT** component + severity classifier. Time-based split (train on older years, test on newer), tracked in MLflow. Components are scored on the test set; severity is not scored there yet
 - [x] Cost table: macro-F1 and $ / GPU-seconds per 1k complaints for zero-shot vs fine-tuned vs LLM
-- [ ] **GLiNER** extraction of component, failure mode, injury and conditions (speed, weather). Hand-label ~300 complaints for span F1 (`evals/ner_eval.py --draft` writes model output to correct by hand)
+- [x] **GLiNER** extraction of component, failure mode, injury and conditions (speed, weather). Hand-label ~300 complaints for span F1 (`evals/ner_eval.py --draft` writes model output to correct by hand)
 - [x] **bge-m3 embeddings** stored in pgvector, plus a `tsvector` column for keyword search
 - [x] **Clustering:** HDBSCAN over embeddings within each make / model / component group, so each cluster is a candidate defect. Each cluster gets a short label made from its top terms
 - [x] Enrichment runs as a batch job that only processes new rows
