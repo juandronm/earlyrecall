@@ -78,7 +78,7 @@ def test_build_sees_only_published_complaints_and_reuses_unchanged_groups(
     assert sorted(c["component"] for c in april) == ["AIR BAGS"] + ["SERVICE BRAKES"] * 2
     for c in feb + april:  # member dates, ready for weekly counts
         v = c["visible"]
-        assert len(v) == len(c["odinos"]) and (np.diff(v) >= 0).all()
+        assert len(v) == len(c["odinos"]) and (v[1:] >= v[:-1]).all()
     assert all((c["visible"] <= np.datetime64("2022-02-01")).all() for c in feb)
 
 
