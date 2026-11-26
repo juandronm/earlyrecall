@@ -128,7 +128,17 @@ def build_clusters(corpus: Corpus, as_of: date) -> list[dict[str, Any]]:
         for k in sorted(set(ids.tolist()) - {-1}):
             make, model, component = key
             odinos = corpus.odinos[rows[:n][ids == k]].tolist()
-            out.append({"make": make, "model": model, "component": component, "odinos": odinos})
+            out.append(
+                {
+                    "make": make,
+                    "model": model,
+                    "component": component,
+                    "odinos": odinos,
+                    "visible": visible[:n][
+                        ids == k
+                    ],  # sorted, all <= as_of: the weekly-count input
+                }
+            )
     print(
         f"as of {as_of}: {len(out):,} clusters, {done:,} groups re-clustered, "
         f"{time.perf_counter() - t0:.0f}s"
