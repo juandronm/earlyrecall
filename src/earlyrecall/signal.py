@@ -13,3 +13,23 @@ def weekly_counts(visible: np.ndarray, as_of: date, weeks: int) -> np.ndarray:
     """
     ends = np.datetime64(as_of, "D") - 7 * np.arange(weeks, -1, -1)  # weeks + 1 edges
     return np.diff(np.searchsorted(visible.astype("datetime64[D]"), ends, side="right"))
+
+
+SEASON = 52  # weeks in a year
+RECENT = 8  # weeks averaged when there is no year of history
+UPPER_Q = 0.95
+
+
+def forecast_baseline(counts: np.ndarray) -> tuple[float, float]:
+    """Seasonal-naive forecast of the week after `counts` (oldest first): (expected, upper).
+
+    Expected is the count one year before that week, or the mean of the last RECENT weeks when
+    the series is shorter than a year. Upper is the UPPER_Q quantile of a Poisson around it.
+    """
+    from scipy.stats import poisson  # ships with scikit-learn (ml extra)
+
+    if len(counts) >= SEASON:
+        expected = float(counts[-SEASON])
+    else:
+        expected = float(np.mean(counts[-RECENT:])) if len(counts) else 0.0
+    return expected, float(poisson.ppf(UPPER_Q, expected)) if expected > 0 else 0.0

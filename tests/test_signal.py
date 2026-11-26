@@ -1,8 +1,9 @@
 from datetime import date
 
 import numpy as np
+import pytest
 
-from earlyrecall.signal import weekly_counts
+from earlyrecall.signal import forecast_baseline, weekly_counts
 
 
 def test_weekly_counts_bins_by_week_ending_on_as_of() -> None:
@@ -22,3 +23,25 @@ def test_weekly_counts_bins_by_week_ending_on_as_of() -> None:
 def test_weekly_counts_empty() -> None:
     empty = np.array([], dtype="datetime64[D]")
     assert weekly_counts(empty, date(2022, 1, 23), 4).tolist() == [0, 0, 0, 0]
+
+
+def test_baseline_uses_same_week_last_year() -> None:
+    pytest.importorskip("scipy")
+    counts = np.full(60, 3)
+    counts[-52] = 10  # a year before the forecast week
+    expected, upper = forecast_baseline(counts)
+    assert expected == 10 and upper > expected
+
+
+def test_baseline_short_history_uses_recent_mean_and_flags_a_jump() -> None:
+    pytest.importorskip("scipy")
+    counts = np.array([100, 4, 4, 4, 4, 4, 4, 4, 4])  # the old spike is outside the last 8 weeks
+    expected, upper = forecast_baseline(counts)
+    assert expected == 4
+    assert 4 <= upper < 20  # a flat week stays under the bound, a jump to 20 goes over it
+
+
+def test_baseline_empty_or_all_zero() -> None:
+    pytest.importorskip("scipy")
+    assert forecast_baseline(np.array([], dtype=int)) == (0.0, 0.0)
+    assert forecast_baseline(np.zeros(10, dtype=int)) == (0.0, 0.0)
