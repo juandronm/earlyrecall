@@ -3,7 +3,7 @@ from datetime import date
 import numpy as np
 import pytest
 
-from earlyrecall.signal import forecast_baseline, weekly_counts
+from earlyrecall.signal import anomaly_score, forecast_baseline, is_signal, weekly_counts
 
 
 def test_weekly_counts_bins_by_week_ending_on_as_of() -> None:
@@ -28,7 +28,7 @@ def test_weekly_counts_empty() -> None:
 def test_baseline_uses_same_week_last_year() -> None:
     pytest.importorskip("scipy")
     counts = np.full(60, 3)
-    counts[-52] = 10  # a year before the forecast week
+    counts[-54:-49] = 10  # the 5 weeks around the forecast week, a year earlier
     expected, upper = forecast_baseline(counts)
     assert expected == 10 and upper > expected
 
@@ -45,3 +45,22 @@ def test_baseline_empty_or_all_zero() -> None:
     pytest.importorskip("scipy")
     assert forecast_baseline(np.array([], dtype=int)) == (0.0, 0.0)
     assert forecast_baseline(np.zeros(10, dtype=int)) == (0.0, 0.0)
+
+
+def test_baseline_ignores_weeks_before_the_cluster_existed() -> None:
+    pytest.importorskip("scipy")
+    counts = np.concatenate([np.zeros(91, dtype=int), np.full(13, 4)])  # 3-month-old cluster
+    assert forecast_baseline(counts)[0] == 4
+
+
+def test_signal_needs_enough_complaints_above_the_bound() -> None:
+    assert not is_signal(4, 5)  # expected 2, upper 5: under the bound
+    assert not is_signal(1, 0)  # a quiet cluster gets one complaint: under MIN_COUNT
+    assert anomaly_score(20, 8) == 4.0 and is_signal(20, 8)  # expected 4 jumps to 20
+
+
+def test_big_steady_cluster_noise_is_not_a_signal() -> None:
+    pytest.importorskip("scipy")
+    _, upper = forecast_baseline(np.full(10, 100))
+    assert not is_signal(125, upper)  # a normal ups-and-downs week for a cluster of ~100/week
+    assert is_signal(200, upper)

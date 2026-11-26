@@ -1,4 +1,5 @@
-"""Signal detection on cluster time series: weekly counts (forecast and anomaly score come next)."""
+"""Signal detection on cluster time series: weekly counts, the baseline forecast and the
+anomaly score."""
 
 from datetime import date
 
@@ -23,13 +24,33 @@ UPPER_Q = 0.95
 def forecast_baseline(counts: np.ndarray) -> tuple[float, float]:
     """Seasonal-naive forecast of the week after `counts` (oldest first): (expected, upper).
 
-    Expected is the count one year before that week, or the mean of the last RECENT weeks when
-    the series is shorter than a year. Upper is the UPPER_Q quantile of a Poisson around it.
+    Expected is the mean of the 5 weeks around that week one year earlier, or of the last RECENT
+    weeks when the cluster is younger than a year (weeks before its first complaint don't count).
+    Upper is the UPPER_Q quantile of a Poisson around it.
     """
     from scipy.stats import poisson  # ships with scikit-learn (ml extra)
 
+    counts = np.trim_zeros(counts, "f")  # weekly_counts pads weeks before the cluster existed
     if len(counts) >= SEASON:
-        expected = float(counts[-SEASON])
+        expected = float(np.mean(counts[-SEASON - 2 : -SEASON + 3]))  # one week alone is noisy
     else:
         expected = float(np.mean(counts[-RECENT:])) if len(counts) else 0.0
     return expected, float(poisson.ppf(UPPER_Q, expected)) if expected > 0 else 0.0
+
+
+MIN_COUNT = 5  # fewest complaints in a week that can be a signal: 2 -> 4 is noise
+THRESHOLD = 2.0  # anomaly score above which a week is a signal
+
+
+def anomaly_score(actual: float, upper: float) -> float:
+    """How far `actual` is above the forecast's upper bound, in Poisson noise units.
+
+    Noise grows with the square root of the count, so the same excess means more for a small
+    cluster than for a big one. Negative when `actual` is under the bound.
+    """
+    return float((actual - upper) / np.sqrt(upper + 1))
+
+
+def is_signal(actual: float, upper: float) -> bool:
+    """A week is a signal when it has at least MIN_COUNT complaints and scores above THRESHOLD."""
+    return actual >= MIN_COUNT and anomaly_score(actual, upper) > THRESHOLD
