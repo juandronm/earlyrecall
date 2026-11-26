@@ -24,7 +24,7 @@ def test_burst_is_flagged_in_its_week_and_never_before(monkeypatch: pytest.Monke
     )
     monkeypatch.setattr(cluster, "cluster_ids", lambda v: np.zeros(len(v)))  # one cluster
 
-    signals = run_backtest(corpus, date(2021, 12, 6), date(2022, 1, 17))
+    signals = list(run_backtest(corpus, date(2021, 12, 6), date(2022, 1, 17)))
     assert [s["as_of"] for s in signals] == ["2022-01-10"]  # the week of Jan 4-10 holds the burst
     (s,) = signals
     assert s["actual"] == 20 and s["expected"] == 1 and len(s["odinos"]) == n

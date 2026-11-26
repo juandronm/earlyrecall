@@ -58,11 +58,15 @@ def main(argv: list[str] | None = None) -> None:
 
         with psycopg.connect(Settings().database_url.replace("+psycopg", "", 1)) as conn:
             corpus = load_corpus(conn)
-        signals = run_backtest(corpus, args.start, args.end)
         out = Path("evals/reports") / f"backtest_signals_{args.start}_{args.end}.jsonl"
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text("".join(json.dumps(s) + "\n" for s in signals))
-        print(f"{len(signals):,} signals from {args.start} to {args.end} -> {out}")
+        n = 0
+        with out.open("w") as f:  # one line per signal as found: a crash keeps what is done
+            for s in run_backtest(corpus, args.start, args.end):
+                f.write(json.dumps(s) + "\n")
+                f.flush()
+                n += 1
+        print(f"{n:,} signals from {args.start} to {args.end} -> {out}")
     elif args.command in ("embed", "classify", "extract"):
         import psycopg
 
