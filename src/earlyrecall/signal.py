@@ -1,5 +1,5 @@
-"""Signal detection on cluster time series: weekly counts and the baseline forecast
-(anomaly score comes next)."""
+"""Signal detection on cluster time series: weekly counts, the baseline forecast and the
+anomaly score."""
 
 from datetime import date
 
@@ -36,3 +36,21 @@ def forecast_baseline(counts: np.ndarray) -> tuple[float, float]:
     else:
         expected = float(np.mean(counts[-RECENT:])) if len(counts) else 0.0
     return expected, float(poisson.ppf(UPPER_Q, expected)) if expected > 0 else 0.0
+
+
+MIN_COUNT = 5  # fewest complaints in a week that can be a signal: 2 -> 4 is noise
+THRESHOLD = 2.0  # anomaly score above which a week is a signal
+
+
+def anomaly_score(actual: float, upper: float) -> float:
+    """How far `actual` is above the forecast's upper bound, in Poisson noise units.
+
+    Noise grows with the square root of the count, so the same excess means more for a small
+    cluster than for a big one. Negative when `actual` is under the bound.
+    """
+    return float((actual - upper) / np.sqrt(upper + 1))
+
+
+def is_signal(actual: float, upper: float) -> bool:
+    """A week is a signal when it has at least MIN_COUNT complaints and scores above THRESHOLD."""
+    return actual >= MIN_COUNT and anomaly_score(actual, upper) > THRESHOLD
