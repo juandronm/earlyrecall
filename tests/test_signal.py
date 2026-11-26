@@ -57,6 +57,12 @@ def test_signal_needs_enough_complaints_above_the_bound() -> None:
     assert not is_signal(4, 5)  # expected 2, upper 5: under the bound
     assert not is_signal(1, 0)  # a quiet cluster gets one complaint: under MIN_COUNT
     assert anomaly_score(20, 8) == 4.0 and is_signal(20, 8)  # expected 4 jumps to 20
+    assert is_signal(5, 0) and not is_signal(4, 0)  # upper 0: only the count of 5 decides
+
+
+def test_signal_scores_many_clusters_at_once() -> None:
+    actual, upper = np.array([4, 1, 20, 5]), np.array([5.0, 0.0, 8.0, 0.0])
+    assert is_signal(actual, upper).tolist() == [False, False, True, True]
 
 
 def test_big_steady_cluster_noise_is_not_a_signal() -> None:

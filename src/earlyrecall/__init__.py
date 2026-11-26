@@ -26,6 +26,9 @@ def main(argv: list[str] | None = None) -> None:
     cluster.add_argument(
         "--as-of", type=date.fromisoformat, default=date.today(), help="YYYY-MM-DD, default today"
     )
+    backtest = commands.add_parser("backtest", help="replay weekly signals over past dates")
+    backtest.add_argument("--start", type=date.fromisoformat, default=date(2019, 1, 6))
+    backtest.add_argument("--end", type=date.fromisoformat, default=date(2024, 12, 29))
     args = parser.parse_args(argv)
 
     if args.command == "ingest":
@@ -43,6 +46,23 @@ def main(argv: list[str] | None = None) -> None:
             clusters = label_clusters(conn, load_corpus(conn), args.as_of)
             save_clusters(conn, args.as_of, clusters)
         print(f"{len(clusters):,} clusters as of {args.as_of}")
+    elif args.command == "backtest":
+        import json
+        from pathlib import Path
+
+        import psycopg
+
+        from earlyrecall.backtest import run_backtest
+        from earlyrecall.config import Settings
+        from earlyrecall.enrich.cluster import load_corpus
+
+        with psycopg.connect(Settings().database_url.replace("+psycopg", "", 1)) as conn:
+            corpus = load_corpus(conn)
+        signals = run_backtest(corpus, args.start, args.end)
+        out = Path("evals/reports") / f"backtest_signals_{args.start}_{args.end}.jsonl"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text("".join(json.dumps(s) + "\n" for s in signals))
+        print(f"{len(signals):,} signals from {args.start} to {args.end} -> {out}")
     elif args.command in ("embed", "classify", "extract"):
         import psycopg
 
