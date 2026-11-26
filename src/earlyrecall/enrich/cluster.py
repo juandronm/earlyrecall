@@ -110,7 +110,8 @@ def cluster_ids(vectors: np.ndarray) -> np.ndarray:
 
 
 def build_clusters(corpus: Corpus, as_of: date) -> list[dict[str, Any]]:
-    """Every cluster as of `as_of`: make, model, component and member odinos (no labels)."""
+    """Every cluster as of `as_of`: make, model, component, member odinos and their visible
+    dates (no labels)."""
     cutoff = np.datetime64(as_of, "D")
     out, done, t0 = [], 0, time.perf_counter()
     for key, (rows, visible) in corpus.groups.items():
@@ -125,10 +126,20 @@ def build_clusters(corpus: Corpus, as_of: date) -> list[dict[str, Any]]:
             corpus.cache[key] = cached = (n, ids)
             done += 1
         ids = cached[1]
+        make, model, component = key
         for k in sorted(set(ids.tolist()) - {-1}):
-            make, model, component = key
-            odinos = corpus.odinos[rows[:n][ids == k]].tolist()
-            out.append({"make": make, "model": model, "component": component, "odinos": odinos})
+            mask = ids == k
+            odinos = corpus.odinos[rows[:n][mask]].tolist()
+            # sorted, all <= as_of: the weekly-count input
+            out.append(
+                dict(
+                    make=make,
+                    model=model,
+                    component=component,
+                    odinos=odinos,
+                    visible=visible[:n][mask],
+                )
+            )
     print(
         f"as of {as_of}: {len(out):,} clusters, {done:,} groups re-clustered, "
         f"{time.perf_counter() - t0:.0f}s"
