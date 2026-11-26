@@ -61,7 +61,8 @@ def main(argv: list[str] | None = None) -> None:
         out = Path("evals/reports") / f"backtest_signals_{args.start}_{args.end}.jsonl"
         out.parent.mkdir(parents=True, exist_ok=True)
         n = 0
-        with out.open("w") as f:  # one line per signal as found: a crash keeps what is done
+        # "x": never overwrite an earlier run's results; delete the file to run the range again
+        with out.open("x") as f:  # one line per signal as found: a crash keeps what is done
             for s in run_backtest(corpus, args.start, args.end):
                 f.write(json.dumps(s) + "\n")
                 f.flush()

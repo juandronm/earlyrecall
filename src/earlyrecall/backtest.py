@@ -22,10 +22,14 @@ HISTORY = 104  # weeks before the tested week: two years, enough for the seasona
 
 
 def run_backtest(corpus: Corpus, start: date, end: date) -> Iterator[dict[str, Any]]:
-    """Every signal from the weeks ending on start, start + 7 days, ... up to end, yielded as
-    found so a caller can save them before the run ends."""
+    """Every signal from the weeks ending on start, start + 7 days, ... up to end.
+
+    Yielded one week at a time, after that week is fully scored, so a caller that saves them as
+    they come holds only whole weeks after a crash: restart at the week after the last as_of.
+    """
     as_of = start
     while as_of <= end:
+        week = []
         for c in build_clusters(corpus, as_of):
             counts = weekly_counts(c["visible"], as_of, HISTORY + 1)
             actual = int(counts[-1])  # the week ending on as_of
@@ -33,15 +37,18 @@ def run_backtest(corpus: Corpus, start: date, end: date) -> Iterator[dict[str, A
                 continue
             expected, upper = forecast_baseline(counts[:-1])
             if is_signal(actual, upper):
-                yield {
-                    "as_of": as_of.isoformat(),
-                    "make": c["make"],
-                    "model": c["model"],
-                    "component": c["component"],
-                    "actual": actual,
-                    "expected": expected,
-                    "upper": upper,
-                    "score": float(anomaly_score(actual, upper)),
-                    "odinos": c["odinos"],  # for matching recalls by model year later
-                }
+                week.append(
+                    {
+                        "as_of": as_of.isoformat(),
+                        "make": c["make"],
+                        "model": c["model"],
+                        "component": c["component"],
+                        "actual": actual,
+                        "expected": expected,
+                        "upper": upper,
+                        "score": float(anomaly_score(actual, upper)),
+                        "odinos": c["odinos"],  # for matching recalls by model year later
+                    }
+                )
+        yield from week
         as_of += timedelta(weeks=1)
