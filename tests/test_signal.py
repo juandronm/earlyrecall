@@ -28,7 +28,7 @@ def test_weekly_counts_empty() -> None:
 def test_baseline_uses_same_week_last_year() -> None:
     pytest.importorskip("scipy")
     counts = np.full(60, 3)
-    counts[-52] = 10  # a year before the forecast week
+    counts[-54:-49] = 10  # the 5 weeks around the forecast week, a year earlier
     expected, upper = forecast_baseline(counts)
     assert expected == 10 and upper > expected
 
@@ -45,3 +45,9 @@ def test_baseline_empty_or_all_zero() -> None:
     pytest.importorskip("scipy")
     assert forecast_baseline(np.array([], dtype=int)) == (0.0, 0.0)
     assert forecast_baseline(np.zeros(10, dtype=int)) == (0.0, 0.0)
+
+
+def test_baseline_ignores_weeks_before_the_cluster_existed() -> None:
+    pytest.importorskip("scipy")
+    counts = np.concatenate([np.zeros(91, dtype=int), np.full(13, 4)])  # 3-month-old cluster
+    assert forecast_baseline(counts)[0] == 4

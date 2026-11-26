@@ -1,4 +1,5 @@
-"""Signal detection on cluster time series: weekly counts (forecast and anomaly score come next)."""
+"""Signal detection on cluster time series: weekly counts and the baseline forecast
+(anomaly score comes next)."""
 
 from datetime import date
 
@@ -23,13 +24,15 @@ UPPER_Q = 0.95
 def forecast_baseline(counts: np.ndarray) -> tuple[float, float]:
     """Seasonal-naive forecast of the week after `counts` (oldest first): (expected, upper).
 
-    Expected is the count one year before that week, or the mean of the last RECENT weeks when
-    the series is shorter than a year. Upper is the UPPER_Q quantile of a Poisson around it.
+    Expected is the mean of the 5 weeks around that week one year earlier, or of the last RECENT
+    weeks when the cluster is younger than a year (weeks before its first complaint don't count).
+    Upper is the UPPER_Q quantile of a Poisson around it.
     """
     from scipy.stats import poisson  # ships with scikit-learn (ml extra)
 
+    counts = np.trim_zeros(counts, "f")  # weekly_counts pads weeks before the cluster existed
     if len(counts) >= SEASON:
-        expected = float(counts[-SEASON])
+        expected = float(np.mean(counts[-SEASON - 2 : -SEASON + 3]))  # one week alone is noisy
     else:
         expected = float(np.mean(counts[-RECENT:])) if len(counts) else 0.0
     return expected, float(poisson.ppf(UPPER_Q, expected)) if expected > 0 else 0.0
