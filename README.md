@@ -162,7 +162,7 @@ Each phase ends with a **Done when** check. A phase is finished only when that c
 
 - [ ] Weekly complaint counts per cluster, built from the as-of layer
 - [ ] **Forecast** each cluster's expected volume: a seasonal-naive baseline first, then Chronos-Bolt (zero-shot)
-- [ ] **Anomaly score:** how far the actual count is above the forecast's upper quantile, scaled by the size of the cluster, so a jump from 2 to 4 complaints doesn't count as a signal. Score above the threshold → signal
+- [ ] **Anomaly score:** how far the actual count is above the forecast's upper quantile, scaled by the cluster's usual weekly volume (Poisson noise), with at least 5 complaints in the week, so a jump from 2 to 4 complaints doesn't count as a signal. Score above the threshold → signal
 - [ ] **Backtest harness:** step weekly through 2019–2024. Each week, rebuild clusters and forecasts using only data up to that week, and record the signals
 - [ ] **Match signals to recalls:** the same make / model / model year and component, with the signal raised before the recall's report date
 - [ ] Report: recall@N, median lead time in weeks, false alarms per week, and Chronos vs baseline

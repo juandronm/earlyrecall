@@ -2,6 +2,7 @@
 anomaly score."""
 
 from datetime import date
+from typing import Any
 
 import numpy as np
 
@@ -42,15 +43,19 @@ MIN_COUNT = 5  # fewest complaints in a week that can be a signal: 2 -> 4 is noi
 THRESHOLD = 2.0  # anomaly score above which a week is a signal
 
 
-def anomaly_score(actual: float, upper: float) -> float:
+def anomaly_score(actual: Any, upper: Any) -> Any:
     """How far `actual` is above the forecast's upper bound, in Poisson noise units.
 
     Noise grows with the square root of the count, so the same excess means more for a small
-    cluster than for a big one. Negative when `actual` is under the bound.
+    cluster than for a big one. Negative when `actual` is under the bound. Takes numbers or
+    arrays, so the backtest can score every cluster of a week at once.
     """
-    return float((actual - upper) / np.sqrt(upper + 1))
+    return (actual - upper) / np.sqrt(upper + 1)
 
 
-def is_signal(actual: float, upper: float) -> bool:
-    """A week is a signal when it has at least MIN_COUNT complaints and scores above THRESHOLD."""
-    return actual >= MIN_COUNT and anomaly_score(actual, upper) > THRESHOLD
+def is_signal(actual: Any, upper: Any) -> Any:
+    """A week is a signal when it has at least MIN_COUNT complaints and scores above THRESHOLD.
+
+    Numbers or arrays, like anomaly_score.
+    """
+    return (actual >= MIN_COUNT) & (anomaly_score(actual, upper) > THRESHOLD)
