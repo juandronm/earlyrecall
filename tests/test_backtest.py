@@ -1,9 +1,9 @@
-from datetime import date
+from datetime import date, timedelta
 
 import numpy as np
 import pytest
 
-from earlyrecall.backtest import run_backtest
+from earlyrecall.backtest import MAX_LEAD, match_recalls, run_backtest
 from earlyrecall.db import EMBED_DIM
 from earlyrecall.enrich import cluster
 from earlyrecall.enrich.cluster import Corpus
@@ -28,3 +28,58 @@ def test_burst_is_flagged_in_its_week_and_never_before(monkeypatch: pytest.Monke
     assert [s["as_of"] for s in signals] == ["2022-01-10"]  # the week of Jan 4-10 holds the burst
     (s,) = signals
     assert s["actual"] == 20 and s["expected"] == 1 and len(s["odinos"]) == n
+
+
+def _signal(as_of: str, odinos: list[str] | None = None) -> dict[str, object]:
+    return {
+        "as_of": as_of,
+        "make": "MAKE",
+        "model": "MODEL",
+        "component": "SERVICE BRAKES",
+        "odinos": odinos or ["O1"],
+    }
+
+
+def _recall(
+    campaign: str,
+    reported: date,
+    year: int = 2020,
+    component: str = "SERVICE BRAKES, HYDRAULIC:ANTILOCK",
+) -> dict[str, object]:
+    return {
+        "campaign_no": campaign,
+        "make": "MAKE",
+        "model": "MODEL",
+        "model_year": year,
+        "component": component,
+        "received_date": reported,
+    }
+
+
+def _years(odinos: list[str]) -> set[int]:
+    return {2020}
+
+
+def test_match_keeps_earliest_signal_once_per_campaign() -> None:
+    signals = [_signal("2022-01-10"), _signal("2022-02-07")]
+    # two rows of one campaign (old NHTSA component name), plus a recall for another year
+    recalls = [
+        _recall("22V001", date(2022, 3, 7)),
+        _recall("22V001", date(2022, 3, 7)),
+        _recall("22V002", date(2022, 3, 7), year=2015),
+    ]
+    (m,) = match_recalls(signals, recalls, _years)
+    assert m["campaign_no"] == "22V001" and m["signal_as_of"] == "2022-01-10"
+    assert m["lead_weeks"] == 8
+
+
+def test_signal_on_or_after_report_date_or_too_early_is_not_a_match() -> None:
+    reported = date(2022, 3, 7)
+    too_early = (reported - timedelta(weeks=MAX_LEAD, days=1)).isoformat()
+    signals = [_signal(reported.isoformat()), _signal("2022-04-04"), _signal(too_early)]
+    assert match_recalls(signals, [_recall("22V001", reported)], _years) == []
+
+
+def test_other_component_is_not_a_match() -> None:
+    recalls = [_recall("22V001", date(2022, 3, 7), component="AIR BAGS")]
+    assert match_recalls([_signal("2022-01-10")], recalls, _years) == []

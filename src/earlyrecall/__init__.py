@@ -29,6 +29,9 @@ def main(argv: list[str] | None = None) -> None:
     backtest = commands.add_parser("backtest", help="replay weekly signals over past dates")
     backtest.add_argument("--start", type=date.fromisoformat, default=date(2019, 1, 6))
     backtest.add_argument("--end", type=date.fromisoformat, default=date(2024, 12, 29))
+    backtest.add_argument(
+        "--match", metavar="SIGNALS_JSONL", help="match a saved signals file to recalls instead"
+    )
     args = parser.parse_args(argv)
 
     if args.command == "ingest":
@@ -46,6 +49,47 @@ def main(argv: list[str] | None = None) -> None:
             clusters = label_clusters(conn, load_corpus(conn), args.as_of)
             save_clusters(conn, args.as_of, clusters)
         print(f"{len(clusters):,} clusters as of {args.as_of}")
+    elif args.command == "backtest" and args.match:
+        import json
+        from datetime import timedelta
+        from pathlib import Path
+
+        import psycopg
+        from psycopg.rows import dict_row
+
+        from earlyrecall.backtest import MAX_LEAD, match_recalls
+        from earlyrecall.config import Settings
+
+        src = Path(args.match)
+        signals = [json.loads(line) for line in src.open()]
+        odinos = list({o for s in signals for o in s["odinos"]})
+        with (
+            psycopg.connect(Settings().database_url.replace("+psycopg", "", 1)) as conn,
+            conn.cursor(row_factory=dict_row) as cur,
+        ):
+            # the answer key may look past as_of: recalls are only read here, to score signals
+            cur.execute(
+                "SELECT campaign_no, make, model, model_year, component, received_date"
+                " FROM recalls WHERE received_date > %s AND received_date <= %s",
+                (args.start, args.end + timedelta(weeks=MAX_LEAD)),
+            )
+            recalls = cur.fetchall()
+            cur.execute(
+                "SELECT odino, model_year FROM complaints"
+                " WHERE odino = ANY(%s) AND model_year IS NOT NULL",
+                (odinos,),
+            )
+            years: dict[str, set[int]] = {}
+            for row in cur:
+                years.setdefault(row["odino"], set()).add(row["model_year"])
+        matches = match_recalls(
+            signals, recalls, lambda os: set().union(*(years.get(o, set()) for o in os))
+        )
+        out = src.with_name(src.name.replace("signals", "matches", 1))
+        if out == src:
+            raise SystemExit(f"{src.name}: expected a backtest_signals_*.jsonl file")
+        out.write_text("".join(json.dumps(m) + "\n" for m in matches))
+        print(f"{len(matches):,} recalls matched by {len(signals):,} signals -> {out}")
     elif args.command == "backtest":
         import json
         from pathlib import Path
