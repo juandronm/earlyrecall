@@ -56,7 +56,7 @@ def _recall(
     }
 
 
-def _years(odinos: list[str]) -> set[int]:
+def _years(signal: dict[str, object]) -> set[int]:
     return {2020}
 
 
