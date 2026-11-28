@@ -61,14 +61,15 @@ MAX_LEAD = 52  # weeks: a signal earlier than this is not credited to the recall
 def match_recalls(
     signals: Iterable[dict[str, Any]],
     recalls: Iterable[dict[str, Any]],
-    years_of: Callable[[list[str]], set[int]],
+    years_of: Callable[[dict[str, Any]], set[int]],
 ) -> list[dict[str, Any]]:
     """One row per recall campaign that a signal fired before: the earliest such signal wins.
 
     A signal matches a recall row with the same make and model, the same canonical component,
-    a model year among the signal's complaints (`years_of(odinos)`), and a report date
-    (`received_date`) 1 day to MAX_LEAD weeks after the signal's as_of. Recalls hold one row per
-    campaign x vehicle x component, so a campaign is matched once.
+    a model year among the complaints of the signal's own week (`years_of(signal)`; the whole
+    cluster spans too many years), and a report date (`received_date`) 1 day to MAX_LEAD weeks
+    after the signal's as_of. Recalls hold one row per campaign x vehicle x component, so a
+    campaign is matched once.
     """
     by_group: dict[tuple[Any, Any, str | None], list[dict[str, Any]]] = {}
     for r in recalls:
@@ -81,7 +82,7 @@ def match_recalls(
         if not candidates:
             continue
         as_of = date.fromisoformat(s["as_of"])
-        years = years_of(s["odinos"])
+        years = years_of(s)
         for r in candidates:
             lead = (r["received_date"] - as_of).days
             if r["model_year"] not in years or not 0 < lead <= 7 * MAX_LEAD:

@@ -53,11 +53,12 @@ def main(argv: list[str] | None = None) -> None:
         import json
         from datetime import timedelta
         from pathlib import Path
+        from typing import Any
 
         import psycopg
         from psycopg.rows import dict_row
 
-        from earlyrecall.backtest import MAX_LEAD, match_recalls
+        from earlyrecall.backtest import match_recalls
         from earlyrecall.config import Settings
 
         src = Path(args.match)
@@ -67,24 +68,32 @@ def main(argv: list[str] | None = None) -> None:
             psycopg.connect(Settings().database_url.replace("+psycopg", "", 1)) as conn,
             conn.cursor(row_factory=dict_row) as cur,
         ):
-            # the answer key may look past as_of: recalls are only read here, to score signals
+            # the answer key may look past as_of: recalls are only read here, to score signals.
+            # All of them: match_recalls applies the date window, whatever range the file covers.
             cur.execute(
-                "SELECT campaign_no, make, model, model_year, component, received_date"
-                " FROM recalls WHERE received_date > %s AND received_date <= %s",
-                (args.start, args.end + timedelta(weeks=MAX_LEAD)),
+                "SELECT campaign_no, make, model, model_year, component, received_date FROM recalls"
             )
             recalls = cur.fetchall()
             cur.execute(
-                "SELECT odino, model_year FROM complaints"
+                "SELECT odino, model_year, visible_date FROM complaints"
                 " WHERE odino = ANY(%s) AND model_year IS NOT NULL",
                 (odinos,),
             )
-            years: dict[str, set[int]] = {}
+            seen: dict[str, list[tuple[int, date]]] = {}
             for row in cur:
-                years.setdefault(row["odino"], set()).add(row["model_year"])
-        matches = match_recalls(
-            signals, recalls, lambda os: set().union(*(years.get(o, set()) for o in os))
-        )
+                seen.setdefault(row["odino"], []).append((row["model_year"], row["visible_date"]))
+
+        def week_years(s: dict[str, Any]) -> set[int]:
+            """Model years of the signal's complaints that became visible in its own week."""
+            end = date.fromisoformat(s["as_of"])
+            return {
+                y
+                for o in s["odinos"]
+                for y, visible in seen.get(o, [])
+                if end - timedelta(days=7) < visible <= end
+            }
+
+        matches = match_recalls(signals, recalls, week_years)
         out = src.with_name(src.name.replace("signals", "matches", 1))
         if out == src:
             raise SystemExit(f"{src.name}: expected a backtest_signals_*.jsonl file")
