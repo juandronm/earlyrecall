@@ -3,7 +3,7 @@ from datetime import date, timedelta
 import numpy as np
 import pytest
 
-from earlyrecall.backtest import MAX_LEAD, match_recalls, run_backtest
+from earlyrecall.backtest import MAX_LEAD, match_recalls, run_backtest, summarize
 from earlyrecall.db import EMBED_DIM
 from earlyrecall.enrich import cluster
 from earlyrecall.enrich.cluster import Corpus
@@ -83,3 +83,21 @@ def test_signal_on_or_after_report_date_or_too_early_is_not_a_match() -> None:
 def test_other_component_is_not_a_match() -> None:
     recalls = [_recall("22V001", date(2022, 3, 7), component="AIR BAGS")]
     assert match_recalls([_signal("2022-01-10")], recalls, _years) == []
+
+
+def test_summarize_counts_recall_lead_and_false_alarms() -> None:
+    signals = [
+        _signal("2022-01-10"),  # earliest before 22V001
+        _signal("2022-02-07"),  # also before 22V001: late, but not a false alarm
+        {**_signal("2022-01-10"), "model": "OTHER"},  # precedes no recall
+    ]
+    recalls = [
+        _recall("22V001", date(2022, 3, 7)),
+        _recall("22V002", date(2022, 6, 6), year=2015),  # reachable, missed
+        _recall("21V001", date(2021, 6, 7)),  # reported before the window: not reachable
+    ]
+    matches, report = summarize(signals, recalls, _years, date(2022, 1, 10), date(2022, 2, 7))
+    assert [m["campaign_no"] for m in matches] == ["22V001"]
+    assert report["weeks"] == 5 and report["recalls_reachable"] == 2
+    assert report["recall"] == 0.5 and report["median_lead_weeks"] == 8
+    assert report["false_alarms"] == 1 and report["false_alarms_per_week"] == 0.2
