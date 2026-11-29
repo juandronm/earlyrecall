@@ -58,10 +58,17 @@ def main(argv: list[str] | None = None) -> None:
         import psycopg
         from psycopg.rows import dict_row
 
-        from earlyrecall.backtest import match_recalls
+        from earlyrecall.backtest import summarize
         from earlyrecall.config import Settings
 
         src = Path(args.match)
+        try:  # the file name holds the range the backtest stepped over
+            prefix, first, last = src.stem.rsplit("_", 2)
+            start, end = date.fromisoformat(first), date.fromisoformat(last)
+        except ValueError:
+            prefix = ""
+        if prefix != "backtest_signals":
+            raise SystemExit(f"{src.name}: expected a backtest_signals_<start>_<end>.jsonl file")
         signals = [json.loads(line) for line in src.open()]
         odinos = list({o for s in signals for o in s["odinos"]})
         with (
@@ -85,20 +92,21 @@ def main(argv: list[str] | None = None) -> None:
 
         def week_years(s: dict[str, Any]) -> set[int]:
             """Model years of the signal's complaints that became visible in its own week."""
-            end = date.fromisoformat(s["as_of"])
+            week_end = date.fromisoformat(s["as_of"])
             return {
                 y
                 for o in s["odinos"]
                 for y, visible in seen.get(o, [])
-                if end - timedelta(days=7) < visible <= end
+                if week_end - timedelta(days=7) < visible <= week_end
             }
 
-        matches = match_recalls(signals, recalls, week_years)
+        matches, report = summarize(signals, recalls, week_years, start, end)
         out = src.with_name(src.name.replace("signals", "matches", 1))
-        if out == src:
-            raise SystemExit(f"{src.name}: expected a backtest_signals_*.jsonl file")
         out.write_text("".join(json.dumps(m) + "\n" for m in matches))
-        print(f"{len(matches):,} recalls matched by {len(signals):,} signals -> {out}")
+        report_path = src.with_name(f"backtest_report_{start}_{end}.json")
+        report_path.write_text(json.dumps(report, indent=2) + "\n")
+        print(json.dumps(report, indent=2))
+        print(f"-> {out}, {report_path}")
     elif args.command == "backtest":
         import json
         from pathlib import Path

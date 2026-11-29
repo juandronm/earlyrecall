@@ -7,6 +7,7 @@ score as a signal. `match_recalls` then checks the signals against the recalls N
 
 from collections.abc import Callable, Iterable, Iterator
 from datetime import date, timedelta
+from statistics import median
 from typing import Any
 
 from earlyrecall.enrich.cluster import Corpus, build_clusters
@@ -58,26 +59,24 @@ def run_backtest(corpus: Corpus, start: date, end: date) -> Iterator[dict[str, A
 MAX_LEAD = 52  # weeks: a signal earlier than this is not credited to the recall
 
 
-def match_recalls(
+def _pairs(
     signals: Iterable[dict[str, Any]],
     recalls: Iterable[dict[str, Any]],
     years_of: Callable[[dict[str, Any]], set[int]],
-) -> list[dict[str, Any]]:
-    """One row per recall campaign that a signal fired before: the earliest such signal wins.
+) -> Iterator[tuple[int, dict[str, Any], dict[str, Any], int]]:
+    """Every (signal index, signal, recall row, lead in days) that counts as a match.
 
     A signal matches a recall row with the same make and model, the same canonical component,
     a model year among the complaints of the signal's own week (`years_of(signal)`; the whole
     cluster spans too many years), and a report date (`received_date`) 1 day to MAX_LEAD weeks
-    after the signal's as_of. Recalls hold one row per campaign x vehicle x component, so a
-    campaign is matched once.
+    after the signal's as_of.
     """
     by_group: dict[tuple[Any, Any, str | None], list[dict[str, Any]]] = {}
     for r in recalls:
         key = (r["make"], r["model"], component_label(r["component"]))
         by_group.setdefault(key, []).append(r)
 
-    best: dict[str, dict[str, Any]] = {}
-    for s in signals:
+    for i, s in enumerate(signals):
         candidates = by_group.get((s["make"], s["model"], s["component"]))
         if not candidates:
             continue
@@ -85,17 +84,68 @@ def match_recalls(
         years = years_of(s)
         for r in candidates:
             lead = (r["received_date"] - as_of).days
-            if r["model_year"] not in years or not 0 < lead <= 7 * MAX_LEAD:
-                continue
-            old = best.get(r["campaign_no"])
-            if old is None or as_of.isoformat() < old["signal_as_of"]:
-                best[r["campaign_no"]] = {
-                    "campaign_no": r["campaign_no"],
-                    "report_date": r["received_date"].isoformat(),
-                    "make": s["make"],
-                    "model": s["model"],
-                    "component": s["component"],
-                    "signal_as_of": s["as_of"],
-                    "lead_weeks": lead // 7,
-                }
+            if r["model_year"] in years and 0 < lead <= 7 * MAX_LEAD:
+                yield i, s, r, lead
+
+
+def match_recalls(
+    signals: Iterable[dict[str, Any]],
+    recalls: Iterable[dict[str, Any]],
+    years_of: Callable[[dict[str, Any]], set[int]],
+) -> list[dict[str, Any]]:
+    """One row per recall campaign that a signal fired before (see `_pairs`): the earliest
+    such signal wins. Recalls hold one row per campaign x vehicle x component, so a campaign is
+    matched once.
+    """
+    best: dict[str, dict[str, Any]] = {}
+    for _, s, r, lead in _pairs(signals, recalls, years_of):
+        old = best.get(r["campaign_no"])
+        if old is None or s["as_of"] < old["signal_as_of"]:
+            best[r["campaign_no"]] = {
+                "campaign_no": r["campaign_no"],
+                "report_date": r["received_date"].isoformat(),
+                "make": s["make"],
+                "model": s["model"],
+                "component": s["component"],
+                "signal_as_of": s["as_of"],
+                "lead_weeks": lead // 7,
+            }
     return sorted(best.values(), key=lambda m: m["campaign_no"])
+
+
+def summarize(
+    signals: list[dict[str, Any]],
+    recalls: list[dict[str, Any]],
+    years_of: Callable[[dict[str, Any]], set[int]],
+    start: date,
+    end: date,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """(matches, report) for a backtest that stepped weekly from start to end.
+
+    Recall is over the campaigns a signal in the window could have caught: a report date in
+    (start, end + MAX_LEAD weeks] and a component we can label. A false alarm is a signal that
+    precedes no recall at all (not only one that lost the earliest-signal race).
+    """
+    matches = match_recalls(signals, recalls, years_of)
+    hits = {i for i, *_ in _pairs(signals, recalls, years_of)}
+    last = end + timedelta(weeks=MAX_LEAD)
+    reachable = {
+        r["campaign_no"]
+        for r in recalls
+        if start < r["received_date"] <= last and component_label(r["component"])
+    }
+    weeks = (end - start).days // 7 + 1
+    false_alarms = len(signals) - len(hits)
+    leads = [m["lead_weeks"] for m in matches]
+    return matches, {
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "weeks": weeks,
+        "signals": len(signals),
+        "recalls_reachable": len(reachable),
+        "recalls_matched": len(matches),
+        "recall": len(matches) / len(reachable) if reachable else None,
+        "median_lead_weeks": float(median(leads)) if leads else None,
+        "false_alarms": false_alarms,
+        "false_alarms_per_week": false_alarms / weeks,
+    }
