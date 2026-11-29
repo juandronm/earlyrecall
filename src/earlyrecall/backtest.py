@@ -10,6 +10,8 @@ from datetime import date, timedelta
 from statistics import median
 from typing import Any
 
+import numpy as np
+
 from earlyrecall.enrich.cluster import Corpus, build_clusters
 from earlyrecall.enrich.labels import component_label
 from earlyrecall.signal import (
@@ -57,6 +59,8 @@ def run_backtest(corpus: Corpus, start: date, end: date) -> Iterator[dict[str, A
 
 
 MAX_LEAD = 52  # weeks: a signal earlier than this is not credited to the recall
+CHANCE_RUNS = 20  # seeded shuffles of signal weeks averaged for the chance baseline
+ODI_LIST = 20  # largest ODI-influenced recalls listed one by one in the report
 
 
 def _pairs(
@@ -125,18 +129,45 @@ def summarize(
     Recall is over the campaigns a signal in the window could have caught: a report date in
     (start, end + MAX_LEAD weeks] and a component we can label. A false alarm is a signal that
     precedes no recall at all (not only one that lost the earliest-signal race).
+    The chance fields score the same signals with their weeks shuffled: real recall should beat
+    them. The odi fields restrict recall to ODI-influenced campaigns, the complaint-driven ones.
+    Recall rows need `influenced_by` and `potentially_affected` besides the matching fields.
     """
+    last = end + timedelta(weeks=MAX_LEAD)
+    # only these can match a signal dated start..end; filtering once keeps the shuffles cheap
+    recalls = [
+        r for r in recalls if start < r["received_date"] <= last and component_label(r["component"])
+    ]
     matches = match_recalls(signals, recalls, years_of)
     hits = {i for i, *_ in _pairs(signals, recalls, years_of)}
-    last = end + timedelta(weeks=MAX_LEAD)
-    reachable = {
-        r["campaign_no"]
-        for r in recalls
-        if start < r["received_date"] <= last and component_label(r["component"])
-    }
+    reachable = {r["campaign_no"] for r in recalls}
     weeks = (end - start).days // 7 + 1
     false_alarms = len(signals) - len(hits)
     leads = [m["lead_weeks"] for m in matches]
+
+    # sanity set: recalls NHTSA's defects office (ODI) pushed for, which complaints drive
+    by_no = {m["campaign_no"]: m for m in matches}
+    odi: dict[str, dict[str, Any]] = {}
+    for r in recalls:
+        if r["influenced_by"] == "ODI":
+            size = r["potentially_affected"] or 0
+            if size >= odi.get(r["campaign_no"], {}).get("size", -1):
+                odi[r["campaign_no"]] = {"row": r, "size": size}
+    largest = sorted(odi.values(), key=lambda o: -o["size"])[:ODI_LIST]
+    odi_matched = sum(no in by_no for no in odi)
+
+    # chance: the same signals with their weeks shuffled, each keeping its own week's model years
+    years = [years_of(s) for s in signals]
+    chance_matched, chance_hits = [], []
+    for seed in range(CHANCE_RUNS):
+        dates = np.random.default_rng(seed).permutation([s["as_of"] for s in signals])
+        shuffled = [
+            {**s, "as_of": str(d), "_years": y}
+            for s, d, y in zip(signals, dates, years, strict=True)
+        ]
+        chance_matched.append(len(match_recalls(shuffled, recalls, _own_years)))
+        chance_hits.append(len({i for i, *_ in _pairs(shuffled, recalls, _own_years)}))
+
     return matches, {
         "start": start.isoformat(),
         "end": end.isoformat(),
@@ -148,4 +179,29 @@ def summarize(
         "median_lead_weeks": float(median(leads)) if leads else None,
         "false_alarms": false_alarms,
         "false_alarms_per_week": false_alarms / weeks,
+        "hit_signals": len(hits),
+        "chance_runs": CHANCE_RUNS,
+        "chance_recall": float(np.mean(chance_matched)) / len(reachable) if reachable else None,
+        "chance_hit_signals": float(np.mean(chance_hits)) if signals else 0.0,
+        "odi_reachable": len(odi),
+        "odi_matched": odi_matched,
+        "odi_recall": odi_matched / len(odi) if odi else None,
+        "odi_largest": [
+            {
+                "campaign_no": o["row"]["campaign_no"],
+                "make": o["row"]["make"],
+                "model": o["row"]["model"],
+                "potentially_affected": o["size"],
+                "report_date": o["row"]["received_date"].isoformat(),
+                "hit": o["row"]["campaign_no"] in by_no,
+                "lead_weeks": by_no.get(o["row"]["campaign_no"], {}).get("lead_weeks"),
+            }
+            for o in largest
+        ],
     }
+
+
+def _own_years(s: dict[str, Any]) -> set[int]:
+    """Model years carried on a shuffled signal: its as_of no longer points at its complaints."""
+    years: set[int] = s["_years"]
+    return years
