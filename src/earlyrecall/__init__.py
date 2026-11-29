@@ -78,7 +78,8 @@ def main(argv: list[str] | None = None) -> None:
             # the answer key may look past as_of: recalls are only read here, to score signals.
             # All of them: match_recalls applies the date window, whatever range the file covers.
             cur.execute(
-                "SELECT campaign_no, make, model, model_year, component, received_date FROM recalls"
+                "SELECT campaign_no, make, model, model_year, component, received_date,"
+                " influenced_by, potentially_affected FROM recalls"
             )
             recalls = cur.fetchall()
             cur.execute(

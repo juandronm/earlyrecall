@@ -45,6 +45,8 @@ def _recall(
     reported: date,
     year: int = 2020,
     component: str = "SERVICE BRAKES, HYDRAULIC:ANTILOCK",
+    influenced_by: str = "MFR",
+    size: int | None = None,
 ) -> dict[str, object]:
     return {
         "campaign_no": campaign,
@@ -53,6 +55,8 @@ def _recall(
         "model_year": year,
         "component": component,
         "received_date": reported,
+        "influenced_by": influenced_by,
+        "potentially_affected": size,
     }
 
 
@@ -101,3 +105,29 @@ def test_summarize_counts_recall_lead_and_false_alarms() -> None:
     assert report["weeks"] == 5 and report["recalls_reachable"] == 2
     assert report["recall"] == 0.5 and report["median_lead_weeks"] == 8
     assert report["false_alarms"] == 1 and report["false_alarms_per_week"] == 0.2
+
+
+def test_summarize_odi_sanity_set() -> None:
+    recalls = [
+        _recall("22V001", date(2022, 3, 7), influenced_by="ODI", size=100),  # caught
+        _recall("22V002", date(2022, 6, 6), year=2015, influenced_by="ODI", size=900),  # missed
+        _recall("22V003", date(2022, 6, 6), year=2015),  # manufacturer's own: not in the set
+    ]
+    _, report = summarize(
+        [_signal("2022-01-10")], recalls, _years, date(2022, 1, 10), date(2022, 1, 10)
+    )
+    assert report["odi_reachable"] == 2 and report["odi_recall"] == 0.5
+    assert [(o["campaign_no"], o["hit"], o["lead_weeks"]) for o in report["odi_largest"]] == [
+        ("22V002", False, None),
+        ("22V001", True, 8),
+    ]
+
+
+def test_chance_with_one_signal_equals_real_recall() -> None:
+    # one signal: every shuffle is the identity, so chance must reproduce the real numbers
+    recalls = [_recall("22V001", date(2022, 3, 7)), _recall("22V002", date(2022, 6, 6), year=2015)]
+    _, report = summarize(
+        [_signal("2022-01-10")], recalls, _years, date(2022, 1, 10), date(2022, 1, 10)
+    )
+    assert report["chance_recall"] == report["recall"] == 0.5
+    assert report["chance_hit_signals"] == report["hit_signals"] == 1
