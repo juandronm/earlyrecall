@@ -31,7 +31,7 @@ import numpy as np
 
 from earlyrecall.backtest import HISTORY, MAX_LEAD
 from earlyrecall.enrich.labels import component_label
-from earlyrecall.signal import anomaly_score, forecast_baseline, is_signal, weekly_counts
+from earlyrecall.signal import WINDOW, anomaly_score, forecast_window, is_signal, weekly_counts
 
 REASONS = (
     "matched",
@@ -59,8 +59,8 @@ def group_scan(
     best, fired = float("-inf"), None
     for w in lead:
         counts = weekly_counts(visible, w, HISTORY + 1)
-        actual = int(counts[-1])
-        _, upper = forecast_baseline(counts[:-1])
+        actual = int(counts[-WINDOW:].sum())  # the backtest's rule: the last WINDOW weeks
+        _, upper = forecast_window(counts)
         best = max(best, float(anomaly_score(actual, upper)))
         if fired is None and is_signal(actual, upper):
             fired = w.isoformat()
@@ -210,7 +210,8 @@ def main() -> None:
     args = parser.parse_args()
     _, first, last = args.signals.stem.rsplit("_", 2)
     start, end = date.fromisoformat(first), date.fromisoformat(last)
-    signals = [json.loads(line) for line in args.signals.open()]
+    records = (json.loads(line) for line in args.signals.open())
+    signals = [r for r in records if r.get("signal", True)]  # candidates are not signals
     matches_path = args.signals.with_name(args.signals.name.replace("signals", "matches", 1))
     matched = {json.loads(line)["campaign_no"] for line in matches_path.open()}
 

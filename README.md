@@ -93,7 +93,7 @@ Every number in this table is measured, never estimated. A dash means not measur
 
 | Layer | Metric | Ground truth | Result |
 |---|---|---|---|
-| Signal detection (backtest 2019–2024) | Recall@N, median lead time (weeks), false alarms per week | NHTSA recall database | — |
+| Signal detection (backtest 2019–2024) | Recall@N, median lead time (weeks), false alarms per week, lift over size-matched base rate | NHTSA recall database | Group level, no clustering: 8-week rule per model year lift 1.30 (precision 14.6% vs 11.2%), 8-week rule 1.12, 1-week rule 0.96; median lead 26–28 weeks ([report](evals/reports/group_backtest_2019-01-06_2024-12-29.json)). Cluster backtest: — |
 | Classification | Macro-F1 and cost per 1k complaints: fine-tuned vs zero-shot vs LLM | NHTSA `components` | ModernBERT 0.720 at 3.3 GPU-s, Qwen3-8B 0.532 at 721 GPU-s, bart-mnli 0.488 at 223 GPU-s (table below) |
 | NER | Span F1 (exact match) | 300 hand-labeled complaints | GLiNER-medium zero-shot 0.387 (P 0.756, R 0.260) at 15.0 GPU-s; component 0.573, failure mode 0.039, injury 0.424, driving condition 0.120 |
 | Retrieval | nDCG@10, Recall@20, with and without reranker / ColQwen2 | Recall-to-complaint links | — |
@@ -162,10 +162,11 @@ Each phase ends with a **Done when** check. A phase is finished only when that c
 
 - [ ] Weekly complaint counts per cluster, built from the as-of layer
 - [ ] **Forecast** each cluster's expected volume: a seasonal-naive baseline first, then Chronos-Bolt (zero-shot)
-- [ ] **Anomaly score:** how far the actual count is above the forecast's upper quantile, scaled by the cluster's usual weekly volume (Poisson noise), with at least 5 complaints in the week, so a jump from 2 to 4 complaints doesn't count as a signal. Score above the threshold → signal
+- [ ] **Anomaly score:** how far the complaints of the last 8 weeks are above the forecast's upper quantile (a negative binomial, since complaint counts vary more than Poisson), with at least 5 complaints, so a jump from 2 to 4 complaints doesn't count as a signal. Score above the threshold → signal. A one-week spike test was tried first and was no better than chance: complaints build up over months
 - [ ] **Backtest harness:** step weekly through 2019–2024. Each week, rebuild clusters and forecasts using only data up to that week, and record the signals
 - [ ] **Match signals to recalls:** the same make / model / model year and component, with the signal raised before the recall's report date
-- [ ] Report: recall@N, median lead time in weeks, false alarms per week, and Chronos vs baseline
+- [ ] Report: recall@N, median lead time in weeks, false alarms per week, and Chronos vs baseline. Each against a **size-matched base rate**: busy groups get more recalls, so a signal only counts as skill if it beats candidates of the same volume (lift > 1)
+- [ ] `evals/group_backtest.py`: the same scoring on whole make/model/component groups, without clustering, to try detectors in minutes
 - [ ] A fixed list of well-documented recalls (airbags, brakes, fuel pumps) as a sanity set
 
 **Done when:** `uv run earlyrecall backtest` writes a report to `evals/reports/` with the headline numbers, and those numbers go into the Evaluation table.
