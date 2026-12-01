@@ -39,6 +39,32 @@ def forecast_baseline(counts: np.ndarray) -> tuple[float, float]:
     return expected, float(poisson.ppf(UPPER_Q, expected)) if expected > 0 else 0.0
 
 
+WINDOW = 8  # weeks summed by forecast_window: pre-recall complaints build up over months
+
+
+def forecast_window(counts: np.ndarray) -> tuple[float, float]:
+    """Forecast of the sum of the last WINDOW weeks of `counts` (oldest first): (expected, upper).
+
+    Expected is WINDOW times the mean week of the SEASON weeks before the window (fewer when the
+    series is younger; weeks before its first complaint don't count). Complaints are
+    overdispersed (variance > mean), so upper is the UPPER_Q quantile of a negative binomial
+    with the weekly variance/mean ratio of that history, or of a Poisson when the ratio is <= 1.
+    shortcut: no seasonality (a year's mean); compare with a seasonal or Chronos expected later.
+    """
+    from scipy.stats import nbinom, poisson
+
+    history = np.trim_zeros(counts[:-WINDOW], "f")[-SEASON:]
+    if len(history) == 0 or history.sum() == 0:
+        return 0.0, 0.0
+    mean = float(history.mean())
+    expected = WINDOW * mean
+    ratio = float(history.var(ddof=1)) / mean if len(history) > 1 else 1.0
+    if ratio <= 1:
+        return expected, float(poisson.ppf(UPPER_Q, expected))
+    n = expected / (ratio - 1)  # NB with mean `expected` and variance ratio * expected
+    return expected, float(nbinom.ppf(UPPER_Q, n, n / (n + expected)))
+
+
 MIN_COUNT = 5  # fewest complaints in a week that can be a signal: 2 -> 4 is noise
 THRESHOLD = 2.0  # anomaly score above which a week is a signal
 
