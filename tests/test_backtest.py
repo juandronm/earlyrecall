@@ -24,10 +24,16 @@ def test_burst_is_flagged_in_its_week_and_never_before(monkeypatch: pytest.Monke
     )
     monkeypatch.setattr(cluster, "cluster_ids", lambda v: np.zeros(len(v)))  # one cluster
 
-    signals = list(run_backtest(corpus, date(2021, 12, 6), date(2022, 1, 17)))
-    assert [s["as_of"] for s in signals] == ["2022-01-10"]  # the week of Jan 4-10 holds the burst
-    (s,) = signals
-    assert s["actual"] == 20 and s["expected"] == 1 and len(s["odinos"]) == n
+    records = list(run_backtest(corpus, date(2021, 12, 6), date(2022, 1, 17)))
+    # one a week fills every 8-week window past MIN_COUNT: each week is a candidate
+    assert len(records) == 7 and all(r["volume"] >= 5 for r in records)
+    signals = [r for r in records if r["signal"]]
+    # the burst fires in its week (Jan 4-10), never before, and stays in the 8-week sum after
+    assert [s["as_of"] for s in signals] == ["2022-01-10", "2022-01-17"]
+    s = signals[0]
+    assert s["expected"] == 8  # one a week for the year before the window
+    # only the last 8 weeks' complaints: the burst and the Mondays Nov 22 .. Dec 27
+    assert len(s["odinos"]) == 26 and s["volume"] == 26
 
 
 def _signal(as_of: str, odinos: list[str] | None = None) -> dict[str, object]:
@@ -123,11 +129,22 @@ def test_summarize_odi_sanity_set() -> None:
     ]
 
 
-def test_chance_with_one_signal_equals_real_recall() -> None:
-    # one signal: every shuffle is the identity, so chance must reproduce the real numbers
-    recalls = [_recall("22V001", date(2022, 3, 7)), _recall("22V002", date(2022, 6, 6), year=2015)]
+def test_base_rate_matches_signal_volume() -> None:
+    # busy groups get more recalls: the signal must be compared with candidates of its size
+    recalls = [_recall("22V001", date(2022, 3, 7))]
+    hit_big = {**_signal("2022-01-10"), "volume": 40}
+    candidates = [
+        hit_big,
+        {**_signal("2022-01-10"), "model": "OTHER", "volume": 40},  # same bin, no recall
+        {**_signal("2022-01-10"), "model": "SMALL", "volume": 5},  # other bin: ignored
+    ]
     _, report = summarize(
-        [_signal("2022-01-10")], recalls, _years, date(2022, 1, 10), date(2022, 1, 10)
+        [hit_big], recalls, _years, date(2022, 1, 10), date(2022, 1, 10), candidates
     )
-    assert report["chance_recall"] == report["recall"] == 0.5
-    assert report["chance_hit_signals"] == report["hit_signals"] == 1
+    assert report["precision"] == 1.0 and report["base_precision"] == 0.5
+    assert report["lift"] == 2.0 and report["candidates"] == 3
+
+
+def test_no_candidates_no_base_rate() -> None:
+    _, report = summarize([_signal("2022-01-10")], [], _years, date(2022, 1, 10), date(2022, 1, 10))
+    assert report["base_precision"] is None and report["lift"] is None

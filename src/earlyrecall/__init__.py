@@ -60,6 +60,7 @@ def main(argv: list[str] | None = None) -> None:
 
         from earlyrecall.backtest import summarize
         from earlyrecall.config import Settings
+        from earlyrecall.signal import WINDOW
 
         src = Path(args.match)
         try:  # the file name holds the range the backtest stepped over
@@ -69,8 +70,11 @@ def main(argv: list[str] | None = None) -> None:
             prefix = ""
         if prefix != "backtest_signals":
             raise SystemExit(f"{src.name}: expected a backtest_signals_<start>_<end>.jsonl file")
-        signals = [json.loads(line) for line in src.open()]
-        odinos = list({o for s in signals for o in s["odinos"]})
+        records = [json.loads(line) for line in src.open()]
+        # files from before candidates were saved hold only signals, and no base rate
+        signals = [r for r in records if r.get("signal", True)]
+        candidates = records if records and "signal" in records[0] else None
+        odinos = list({o for r in records for o in r["odinos"]})
         with (
             psycopg.connect(Settings().database_url.replace("+psycopg", "", 1)) as conn,
             conn.cursor(row_factory=dict_row) as cur,
@@ -91,17 +95,18 @@ def main(argv: list[str] | None = None) -> None:
             for row in cur:
                 seen.setdefault(row["odino"], []).append((row["model_year"], row["visible_date"]))
 
-        def week_years(s: dict[str, Any]) -> set[int]:
-            """Model years of the signal's complaints that became visible in its own week."""
+        def recent_years(s: dict[str, Any]) -> set[int]:
+            """Model years of the record's complaints visible in its last WINDOW weeks: the same
+            span for signals and candidates, so the base rate is comparable."""
             week_end = date.fromisoformat(s["as_of"])
             return {
                 y
                 for o in s["odinos"]
                 for y, visible in seen.get(o, [])
-                if week_end - timedelta(days=7) < visible <= week_end
+                if week_end - timedelta(weeks=WINDOW) < visible <= week_end
             }
 
-        matches, report = summarize(signals, recalls, week_years, start, end)
+        matches, report = summarize(signals, recalls, recent_years, start, end, candidates)
         out = src.with_name(src.name.replace("signals", "matches", 1))
         out.write_text("".join(json.dumps(m) + "\n" for m in matches))
         report_path = src.with_name(f"backtest_report_{start}_{end}.json")
@@ -129,7 +134,7 @@ def main(argv: list[str] | None = None) -> None:
                 f.write(json.dumps(s) + "\n")
                 f.flush()
                 n += 1
-        print(f"{n:,} signals from {args.start} to {args.end} -> {out}")
+        print(f"{n:,} candidates from {args.start} to {args.end} -> {out}")
     elif args.command in ("embed", "classify", "extract"):
         import psycopg
 

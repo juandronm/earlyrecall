@@ -3,7 +3,14 @@ from datetime import date
 import numpy as np
 import pytest
 
-from earlyrecall.signal import anomaly_score, forecast_baseline, is_signal, weekly_counts
+from earlyrecall.signal import (
+    WINDOW,
+    anomaly_score,
+    forecast_baseline,
+    forecast_window,
+    is_signal,
+    weekly_counts,
+)
 
 
 def test_weekly_counts_bins_by_week_ending_on_as_of() -> None:
@@ -70,3 +77,36 @@ def test_big_steady_cluster_noise_is_not_a_signal() -> None:
     _, upper = forecast_baseline(np.full(10, 100))
     assert not is_signal(125, upper)  # a normal ups-and-downs week for a cluster of ~100/week
     assert is_signal(200, upper)
+
+
+def _window_fires(counts: np.ndarray) -> bool:
+    _, upper = forecast_window(counts)
+    return bool(is_signal(int(counts[-WINDOW:].sum()), upper))
+
+
+def test_window_flat_series_does_not_fire() -> None:
+    pytest.importorskip("scipy")
+    rng = np.random.default_rng(0)
+    assert not _window_fires(rng.poisson(10, 105))
+
+
+def test_window_slow_ramp_fires() -> None:
+    pytest.importorskip("scipy")
+    rng = np.random.default_rng(0)
+    ramp = np.linspace(10, 30, WINDOW).round().astype(int)  # 10 -> 30 a week over 8 weeks
+    assert _window_fires(np.concatenate([rng.poisson(10, 97), ramp]))
+
+
+def test_window_one_week_outlier_on_a_big_group_does_not_fire() -> None:
+    pytest.importorskip("scipy")
+    rng = np.random.default_rng(0)
+    counts = rng.poisson(100, 105)
+    counts[-1] = 160  # a 6-sigma week for one week, but 8 weeks sum to only ~+7%
+    assert not _window_fires(counts)
+    assert is_signal(160, forecast_baseline(counts[:-1])[1])  # the 1-week rule would fire
+
+
+def test_window_new_group_has_no_baseline() -> None:
+    pytest.importorskip("scipy")
+    counts = np.concatenate([np.zeros(97, dtype=int), np.full(WINDOW, 2)])
+    assert forecast_window(counts) == (0.0, 0.0)  # MIN_COUNT alone decides

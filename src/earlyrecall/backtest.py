@@ -1,8 +1,8 @@
 """Backtest: replay history one week at a time, seeing only what NHTSA had published by then.
 
 Each week rebuilds the clusters as of that date (`build_clusters` hides later complaints),
-forecasts each cluster's newest week from the weeks before it, and records the weeks that
-score as a signal. `match_recalls` then checks the signals against the recalls NHTSA issued.
+forecasts each cluster's last WINDOW weeks from the year before them, and records the weeks
+that score as a signal. `match_recalls` then checks the signals against the recalls NHTSA issued.
 """
 
 from collections.abc import Callable, Iterable, Iterator
@@ -16,8 +16,9 @@ from earlyrecall.enrich.cluster import Corpus, build_clusters
 from earlyrecall.enrich.labels import component_label
 from earlyrecall.signal import (
     MIN_COUNT,
+    WINDOW,
     anomaly_score,
-    forecast_baseline,
+    forecast_window,
     is_signal,
     weekly_counts,
 )
@@ -26,40 +27,46 @@ HISTORY = 104  # weeks before the tested week: two years, enough for the seasona
 
 
 def run_backtest(corpus: Corpus, start: date, end: date) -> Iterator[dict[str, Any]]:
-    """Every signal from the weeks ending on start, start + 7 days, ... up to end.
+    """Every candidate from the weeks ending on start, start + 7 days, ... up to end.
 
+    A candidate is a cluster-week with at least MIN_COUNT complaints in the last WINDOW weeks;
+    `signal` says whether it fired. Non-signals are kept as the base rate `summarize` compares
+    signals with. `odinos` are the complaints of the last WINDOW weeks, for model years.
     Yielded one week at a time, after that week is fully scored, so a caller that saves them as
     they come holds only whole weeks after a crash: restart at the week after the last as_of.
     """
     as_of = start
     while as_of <= end:
         week = []
+        recent_from = np.datetime64(as_of - timedelta(weeks=WINDOW), "D")
         for c in build_clusters(corpus, as_of):
             counts = weekly_counts(c["visible"], as_of, HISTORY + 1)
-            actual = int(counts[-1])  # the week ending on as_of
-            if actual < MIN_COUNT:  # can't be a signal: skip the forecast
+            volume = int(counts[-WINDOW:].sum())
+            if volume < MIN_COUNT:  # not even a candidate
                 continue
-            expected, upper = forecast_baseline(counts[:-1])
-            if is_signal(actual, upper):
-                week.append(
-                    {
-                        "as_of": as_of.isoformat(),
-                        "make": c["make"],
-                        "model": c["model"],
-                        "component": c["component"],
-                        "actual": actual,
-                        "expected": expected,
-                        "upper": upper,
-                        "score": float(anomaly_score(actual, upper)),
-                        "odinos": c["odinos"],  # for matching recalls by model year later
-                    }
-                )
+            # the 1-week rule (forecast_baseline) was no better than chance in
+            # evals/group_backtest.py; the WINDOW-week sum beats it
+            expected, upper = forecast_window(counts)
+            recent = c["visible"] > recent_from  # all <= as_of already
+            week.append(
+                {
+                    "as_of": as_of.isoformat(),
+                    "make": c["make"],
+                    "model": c["model"],
+                    "component": c["component"],
+                    "signal": bool(is_signal(volume, upper)),
+                    "volume": volume,  # complaints in the last WINDOW weeks: what is scored
+                    "expected": expected,
+                    "upper": upper,
+                    "score": float(anomaly_score(volume, upper)),
+                    "odinos": [o for o, r in zip(c["odinos"], recent, strict=True) if r],
+                }
+            )
         yield from week
         as_of += timedelta(weeks=1)
 
 
 MAX_LEAD = 52  # weeks: a signal earlier than this is not credited to the recall
-CHANCE_RUNS = 20  # seeded shuffles of signal weeks averaged for the chance baseline
 ODI_LIST = 20  # largest ODI-influenced recalls listed one by one in the report
 
 
@@ -123,14 +130,18 @@ def summarize(
     years_of: Callable[[dict[str, Any]], set[int]],
     start: date,
     end: date,
+    candidates: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """(matches, report) for a backtest that stepped weekly from start to end.
 
     Recall is over the campaigns a signal in the window could have caught: a report date in
     (start, end + MAX_LEAD weeks] and a component we can label. A false alarm is a signal that
     precedes no recall at all (not only one that lost the earliest-signal race).
-    The chance fields score the same signals with their weeks shuffled: real recall should beat
-    them. The odi fields restrict recall to ODI-influenced campaigns, the complaint-driven ones.
+    The base fields answer "is a signal better than any busy group?": `candidates` are every
+    group-week the detector could have picked (signals included), each with a `volume`; busy
+    groups get more recalls, so base_precision is the hit rate of candidates of the same volume
+    (log2 bins), averaged over the signals. lift = precision / base_precision: 1 is chance.
+    The odi fields restrict recall to ODI-influenced campaigns, the complaint-driven ones.
     Recall rows need `influenced_by` and `potentially_affected` besides the matching fields.
     """
     last = end + timedelta(weeks=MAX_LEAD)
@@ -156,17 +167,8 @@ def summarize(
     largest = sorted(odi.values(), key=lambda o: -o["size"])[:ODI_LIST]
     odi_matched = sum(no in by_no for no in odi)
 
-    # chance: the same signals with their weeks shuffled, each keeping its own week's model years
-    years = [years_of(s) for s in signals]
-    chance_matched, chance_hits = [], []
-    for seed in range(CHANCE_RUNS):
-        dates = np.random.default_rng(seed).permutation([s["as_of"] for s in signals])
-        shuffled = [
-            {**s, "as_of": str(d), "_years": y}
-            for s, d, y in zip(signals, dates, years, strict=True)
-        ]
-        chance_matched.append(len(match_recalls(shuffled, recalls, _own_years)))
-        chance_hits.append(len({i for i, *_ in _pairs(shuffled, recalls, _own_years)}))
+    precision = len(hits) / len(signals) if signals else None
+    base = base_precision(signals, candidates, recalls, years_of) if candidates else None
 
     return matches, {
         "start": start.isoformat(),
@@ -180,9 +182,10 @@ def summarize(
         "false_alarms": false_alarms,
         "false_alarms_per_week": false_alarms / weeks,
         "hit_signals": len(hits),
-        "chance_runs": CHANCE_RUNS,
-        "chance_recall": float(np.mean(chance_matched)) / len(reachable) if reachable else None,
-        "chance_hit_signals": float(np.mean(chance_hits)) if signals else 0.0,
+        "precision": precision,
+        "candidates": len(candidates) if candidates else None,
+        "base_precision": base,
+        "lift": precision / base if precision is not None and base else None,
         "odi_reachable": len(odi),
         "odi_matched": odi_matched,
         "odi_recall": odi_matched / len(odi) if odi else None,
@@ -201,7 +204,23 @@ def summarize(
     }
 
 
-def _own_years(s: dict[str, Any]) -> set[int]:
-    """Model years carried on a shuffled signal: its as_of no longer points at its complaints."""
-    years: set[int] = s["_years"]
-    return years
+def _size_bin(record: dict[str, Any]) -> int:
+    return int(np.log2(max(record["volume"], 1)))
+
+
+def base_precision(
+    signals: list[dict[str, Any]],
+    candidates: list[dict[str, Any]],
+    recalls: list[dict[str, Any]],
+    years_of: Callable[[dict[str, Any]], set[int]],
+) -> float | None:
+    """Hit rate of candidates in each signal's volume bin, averaged over the signals.
+
+    `recalls` already filtered to the reachable ones. None when no signal's bin has candidates.
+    """
+    hit = {i for i, *_ in _pairs(candidates, recalls, years_of)}
+    bins: dict[int, list[int]] = {}
+    for i, c in enumerate(candidates):
+        bins.setdefault(_size_bin(c), []).append(i in hit)
+    rates = [float(np.mean(bins[b])) for s in signals if (b := _size_bin(s)) in bins]
+    return float(np.mean(rates)) if rates else None
