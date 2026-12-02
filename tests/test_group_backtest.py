@@ -3,7 +3,8 @@ from datetime import date
 import numpy as np
 import pytest
 
-from evals.group_backtest import scan, split_years
+from evals import group_backtest
+from evals.group_backtest import evaluate, scan, split_years
 
 pytest.importorskip("scipy")
 
@@ -47,6 +48,34 @@ def test_forecast_sees_only_the_weeks_before_the_window() -> None:
     assert not high["signal"]  # 400 complaints are under the forecast's 1000
     (own,) = scan(series, "window", AS_OF, AS_OF)
     assert own["signal"]
+
+
+def test_chronos_rules_use_the_forecast_and_split_by_year(monkeypatch: pytest.MonkeyPatch) -> None:
+    high = [1000.0]  # so high that nothing can fire
+    monkeypatch.setattr(group_backtest, "load_chronos", lambda: lambda ctx: high * len(ctx))
+    days = _days([1] * 100 + [20] * 8)
+    years = np.where(np.arange(len(days)) % 2, 2019, 2020)  # two busy model years
+    recall = {
+        "campaign_no": "22V000001",
+        "make": "MAKE",
+        "model": "MODEL",
+        "model_year": 2020,
+        "component": "SERVICE BRAKES",
+        "received_date": date(2022, 3, 1),
+        "influenced_by": None,
+        "potentially_affected": 1,
+    }
+    rules = ("window", "chronos", "window_year", "chronos_year")
+    out = evaluate({KEY: (days, years)}, [recall], AS_OF, AS_OF, rules)
+
+    assert {r: out[r]["candidates"] for r in rules} == {
+        "window": 1,
+        "chronos": 1,
+        "window_year": 2,
+        "chronos_year": 2,
+    }
+    assert out["window"]["signals"] == 1 and out["window_year"]["signals"] == 2
+    assert out["chronos"]["signals"] == out["chronos_year"]["signals"] == 0
 
 
 def test_unaligned_end_never_counts_days_after_as_of() -> None:
