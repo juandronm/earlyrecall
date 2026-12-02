@@ -135,6 +135,7 @@ def evaluate(
         signals = [c for c in cands if c["signal"]]
         _, report = summarize(signals, recalls, _years, start, end, cands)
         report.pop("odi_largest")
+        report.pop("known_recalls")
         out[rule] = report
     return out
 

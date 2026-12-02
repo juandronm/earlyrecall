@@ -168,6 +168,23 @@ def test_summarize_odi_sanity_set() -> None:
     ]
 
 
+def test_summarize_lists_the_reachable_known_recalls() -> None:
+    recalls = [
+        _recall("19V645000", date(2022, 3, 7)),  # caught
+        _recall("23V162000", date(2022, 6, 6), year=2015),  # missed
+        _recall("20V012000", date(2021, 6, 7)),  # reported before the window: not reachable
+        _recall("22V001", date(2022, 3, 7)),  # not in the list
+    ]
+    _, report = summarize(
+        [_signal("2022-01-10")], recalls, _years, date(2022, 1, 10), date(2022, 1, 10)
+    )
+    assert [(k["campaign_no"], k["hit"], k["lead_weeks"]) for k in report["known_recalls"]] == [
+        ("19V645000", True, 8),
+        ("23V162000", False, None),
+    ]
+    assert report["known_recalls"][0]["defect"] == "GM brake power assist"
+
+
 def test_base_rate_matches_signal_volume() -> None:
     # busy groups get more recalls: the signal must be compared with candidates of its size
     recalls = [_recall("22V001", date(2022, 3, 7))]
