@@ -106,6 +106,12 @@ def test_window_one_week_outlier_on_a_big_group_does_not_fire() -> None:
     assert is_signal(160, forecast_baseline(counts[:-1])[1])  # the 1-week rule would fire
 
 
+def test_window_non_positive_forecast_falls_back_to_the_mean() -> None:
+    counts = np.full(105, 2)
+    assert forecast_window(counts, -0.1) == forecast_window(counts, 0.0) == forecast_window(counts)
+    assert forecast_window(counts, 40.0)[0] == 40.0
+
+
 def test_window_new_group_has_no_baseline() -> None:
     pytest.importorskip("scipy")
     counts = np.concatenate([np.zeros(97, dtype=int), np.full(WINDOW, 2)])

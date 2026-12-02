@@ -58,9 +58,8 @@ def forecast_window(counts: np.ndarray, expected: float | None = None) -> tuple[
     if len(history) == 0 or history.sum() == 0:
         return 0.0, 0.0
     mean = float(history.mean())
-    expected = WINDOW * mean if expected is None else expected
-    if expected <= 0:
-        return 0.0, 0.0
+    if expected is None or expected <= 0:  # a forecaster can return <= 0: any count would fire
+        expected = WINDOW * mean
     ratio = float(history.var(ddof=1)) / mean if len(history) > 1 else 1.0
     if ratio <= 1:
         return expected, float(poisson.ppf(UPPER_Q, expected))

@@ -124,11 +124,11 @@ def evaluate(
     rules: Iterable[str] = RULES,
 ) -> dict[str, dict[str, Any]]:
     series = [(k, v, y) for k, (v, y) in groups.items()]
+    rules = list(rules)
     out = {}
-    chronos: Forecast | None = None
+    # loaded first: a failed download must not lose finished rules
+    chronos = load_chronos() if any(r.startswith("chronos") for r in rules) else None
     for rule in rules:
-        if rule.startswith("chronos"):
-            chronos = chronos or load_chronos()
         rule_series = split_years(series) if rule.endswith("_year") else series
         forecast = chronos if rule.startswith("chronos") else None
         cands = scan(rule_series, rule, start, end, forecast)
@@ -155,6 +155,9 @@ def main() -> None:
     parser.add_argument("end", type=date.fromisoformat)
     parser.add_argument("--rules", default=",".join(RULES))
     args = parser.parse_args()
+    rules = args.rules.split(",")
+    if unknown := set(rules) - set(RULES):
+        parser.error(f"unknown rules: {', '.join(sorted(unknown))}")
 
     with psycopg.connect(Settings().database_url.replace("+psycopg", "", 1)) as conn:
         keys = set(
@@ -174,7 +177,7 @@ def main() -> None:
             )
             recalls = cur.fetchall()
 
-    report = evaluate(groups, recalls, args.start, args.end, args.rules.split(","))
+    report = evaluate(groups, recalls, args.start, args.end, rules)
     out = Path("evals/reports") / f"group_backtest_{args.start}_{args.end}.json"
     out.write_text(json.dumps(report, indent=2) + "\n")
     keys_shown = ("signals", "precision", "base_precision", "lift", "recall", "odi_recall")
