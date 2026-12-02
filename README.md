@@ -167,7 +167,7 @@ Each phase ends with a **Done when** check. A phase is finished only when that c
 - [ ] **Match signals to recalls:** the same make / model / model year and component, with the signal raised before the recall's report date
 - [ ] Report: recall@N, median lead time in weeks, false alarms per week, and Chronos vs baseline. Each against a **size-matched base rate**: busy groups get more recalls, so a signal only counts as skill if it beats candidates of the same volume (lift > 1)
 - [ ] `evals/group_backtest.py`: the same scoring on whole make/model/component groups, without clustering, to try detectors in minutes
-- [ ] A fixed list of well-documented recalls (airbags, brakes, fuel pumps) as a sanity set
+- [x] A fixed list of 12 large, well-documented recalls (airbags, brakes, fuel pumps) as a sanity set, reported one by one (`KNOWN_RECALLS` in `backtest.py`)
 
 **Done when:** `uv run earlyrecall backtest` writes a report to `evals/reports/` with the headline numbers, and those numbers go into the Evaluation table.
 

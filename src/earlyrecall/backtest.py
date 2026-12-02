@@ -75,6 +75,23 @@ def run_backtest(corpus: Corpus, start: date, end: date) -> Iterator[dict[str, A
 MAX_LEAD = 52  # weeks: a signal earlier than this is not credited to the recall
 ODI_LIST = 20  # largest ODI-influenced recalls listed one by one in the report
 
+# The sanity set. By rule, so results can't steer it: vehicle recalls reported 2019-01-07 to
+# 2025-12-28, the largest of each manufacturer, then the 4 largest per kind of defect.
+KNOWN_RECALLS = {
+    "20V024000": "Toyota airbag control module",
+    "21V050000": "GM airbag inflator (Takata)",
+    "21V158000": "Ford airbag inflator (Takata)",
+    "19V501000": "Honda airbag inflator (Takata)",
+    "19V645000": "GM brake power assist",
+    "23V652000": "Kia brake control unit",
+    "23V651000": "Hyundai brake control unit",
+    "23V162000": "Ford brake hoses",
+    "23V858000": "Honda fuel pump",
+    "20V012000": "Toyota fuel pump",
+    "25V455000": "Ford fuel pump",
+    "22V955000": "Mercedes fuel pump",
+}
+
 
 def _pairs(
     signals: Iterable[dict[str, Any]],
@@ -147,6 +164,7 @@ def summarize(
     groups get more recalls, so base_precision is the hit rate of candidates of the same volume
     (log2 bins), averaged over the signals. lift = precision / base_precision: 1 is chance.
     The odi fields restrict recall to ODI-influenced campaigns, the complaint-driven ones.
+    known_recalls lists the KNOWN_RECALLS that were reachable, caught or not.
     Recall rows need `influenced_by` and `potentially_affected` besides the matching fields.
     """
     last = end + timedelta(weeks=MAX_LEAD)
@@ -161,16 +179,28 @@ def summarize(
     false_alarms = len(signals) - len(hits)
     leads = [m["lead_weeks"] for m in matches]
 
-    # sanity set: recalls NHTSA's defects office (ODI) pushed for, which complaints drive
     by_no = {m["campaign_no"]: m for m in matches}
-    odi: dict[str, dict[str, Any]] = {}
+    biggest: dict[str, dict[str, Any]] = {}  # campaign -> its row with the most vehicles
     for r in recalls:
-        if r["influenced_by"] == "ODI":
-            size = r["potentially_affected"] or 0
-            if size >= odi.get(r["campaign_no"], {}).get("size", -1):
-                odi[r["campaign_no"]] = {"row": r, "size": size}
+        size = r["potentially_affected"] or 0
+        if size >= biggest.get(r["campaign_no"], {}).get("size", -1):
+            biggest[r["campaign_no"]] = {"row": r, "size": size}
+    # recalls NHTSA's defects office (ODI) pushed for, which complaints drive
+    odi = {no: o for no, o in biggest.items() if o["row"]["influenced_by"] == "ODI"}
     largest = sorted(odi.values(), key=lambda o: -o["size"])[:ODI_LIST]
     odi_matched = sum(no in by_no for no in odi)
+
+    def listed(o: dict[str, Any]) -> dict[str, Any]:
+        no = o["row"]["campaign_no"]
+        return {
+            "campaign_no": no,
+            "make": o["row"]["make"],
+            "model": o["row"]["model"],
+            "potentially_affected": o["size"],
+            "report_date": o["row"]["received_date"].isoformat(),
+            "hit": no in by_no,
+            "lead_weeks": by_no.get(no, {}).get("lead_weeks"),
+        }
 
     precision = len(hits) / len(signals) if signals else None
     base = base_precision(signals, candidates, recalls, years_of) if candidates else None
@@ -194,17 +224,11 @@ def summarize(
         "odi_reachable": len(odi),
         "odi_matched": odi_matched,
         "odi_recall": odi_matched / len(odi) if odi else None,
-        "odi_largest": [
-            {
-                "campaign_no": o["row"]["campaign_no"],
-                "make": o["row"]["make"],
-                "model": o["row"]["model"],
-                "potentially_affected": o["size"],
-                "report_date": o["row"]["received_date"].isoformat(),
-                "hit": o["row"]["campaign_no"] in by_no,
-                "lead_weeks": by_no.get(o["row"]["campaign_no"], {}).get("lead_weeks"),
-            }
-            for o in largest
+        "odi_largest": [listed(o) for o in largest],
+        "known_recalls": [
+            {"defect": defect, **listed(biggest[no])}
+            for no, defect in KNOWN_RECALLS.items()
+            if no in biggest
         ],
     }
 
