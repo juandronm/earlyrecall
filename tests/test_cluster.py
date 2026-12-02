@@ -102,6 +102,14 @@ def test_load_corpus_groups_labeled_complaints_and_labels_clusters(pg: psycopg.C
            VALUES (%s, %s, 'TESTMAKE', 'TESTMODEL', 2020, %s, %s, %s)""",
         [(o, o, text, d, d) for o, text, d, _ in rows],
     )
+    # published later with another year: must not change the year known in January
+    pg.execute(
+        """INSERT INTO complaints (cmplid, odino, make, model, model_year, description,
+                                   received_date, added_date)
+           VALUES ('TEST-00b', 'TEST-00', 'TESTMAKE', 'TESTMODEL', 2010, %s,
+                   '2022-01-05', '2022-06-01')""",
+        (rows[0][1],),
+    )
     pg.cursor().executemany(
         "INSERT INTO complaint_enrichment (odino, components, embedding) VALUES (%s, %s, %s)",
         [(o, [comp], str(v.tolist())) for (o, _, _, comp), v in zip(rows, vectors, strict=True)],

@@ -51,16 +51,13 @@ def main(argv: list[str] | None = None) -> None:
         print(f"{len(clusters):,} clusters as of {args.as_of}")
     elif args.command == "backtest" and args.match:
         import json
-        from datetime import timedelta
         from pathlib import Path
-        from typing import Any
 
         import psycopg
         from psycopg.rows import dict_row
 
         from earlyrecall.backtest import summarize
         from earlyrecall.config import Settings
-        from earlyrecall.signal import WINDOW
 
         src = Path(args.match)
         try:  # the file name holds the range the backtest stepped over
@@ -71,11 +68,7 @@ def main(argv: list[str] | None = None) -> None:
         if prefix != "backtest_signals":
             raise SystemExit(f"{src.name}: expected a backtest_signals_<start>_<end>.jsonl file")
         records = [json.loads(line) for line in src.open()]
-        # files from before candidates were saved hold only signals, and no base rate
-        signals = [r for r in records if r.get("signal", True)]
-        candidates = records if records and "signal" in records[0] else None
-        # files from before candidates had a model year: look the years up by complaint
-        odinos = list({o for r in records if "model_year" not in r for o in r["odinos"]})
+        signals = [r for r in records if r["signal"]]
         with (
             psycopg.connect(Settings().database_url.replace("+psycopg", "", 1)) as conn,
             conn.cursor(row_factory=dict_row) as cur,
@@ -87,29 +80,10 @@ def main(argv: list[str] | None = None) -> None:
                 " influenced_by, potentially_affected FROM recalls"
             )
             recalls = cur.fetchall()
-            cur.execute(
-                "SELECT odino, model_year, visible_date FROM complaints"
-                " WHERE odino = ANY(%s) AND model_year IS NOT NULL",
-                (odinos,),
-            )
-            seen: dict[str, list[tuple[int, date]]] = {}
-            for row in cur:
-                seen.setdefault(row["odino"], []).append((row["model_year"], row["visible_date"]))
 
-        def recent_years(s: dict[str, Any]) -> set[int]:
-            """The record's model year; in older files, those of its complaints visible in its
-            last WINDOW weeks."""
-            if "model_year" in s:
-                return {s["model_year"]}
-            week_end = date.fromisoformat(s["as_of"])
-            return {
-                y
-                for o in s["odinos"]
-                for y, visible in seen.get(o, [])
-                if week_end - timedelta(weeks=WINDOW) < visible <= week_end
-            }
-
-        matches, report = summarize(signals, recalls, recent_years, start, end, candidates)
+        matches, report = summarize(
+            signals, recalls, lambda s: {s["model_year"]}, start, end, records
+        )
         out = src.with_name(src.name.replace("signals", "matches", 1))
         out.write_text("".join(json.dumps(m) + "\n" for m in matches))
         report_path = src.with_name(f"backtest_report_{start}_{end}.json")

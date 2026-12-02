@@ -31,10 +31,10 @@ def run_backtest(corpus: Corpus, start: date, end: date) -> Iterator[dict[str, A
     """Every candidate from the weeks ending on start, start + 7 days, ... up to end.
 
     A candidate is one model year of a cluster, in a week with at least MIN_COUNT complaints in
-    the last WINDOW weeks (a defect often hits a few years, and evals/group_backtest.py found
-    per-year series better than whole ones); `signal` says whether it fired. Non-signals are
-    kept as the base rate `summarize` compares signals with. `odinos` are the complaints of the
-    last WINDOW weeks.
+    the last WINDOW weeks (a defect often hits a few years; in evals/group_backtest.py per-year
+    series had higher lift but lower recall than whole ones: 1.30 vs 1.12, 2.4% vs 3.6%);
+    `signal` says whether it fired. Non-signals are kept as the base rate `summarize` compares
+    signals with. `odinos` are the complaints of the last WINDOW weeks.
     Yielded one week at a time, after that week is fully scored, so a caller that saves them as
     they come holds only whole weeks after a crash: restart at the week after the last as_of.
     """
