@@ -1,8 +1,9 @@
 """Backtest: replay history one week at a time, seeing only what NHTSA had published by then.
 
 Each week rebuilds the clusters as of that date (`build_clusters` hides later complaints),
-forecasts each cluster's last WINDOW weeks from the year before them, and records the weeks
-that score as a signal. `match_recalls` then checks the signals against the recalls NHTSA issued.
+forecasts the last WINDOW weeks of each model year of each cluster from the year before them,
+and records the weeks that score as a signal. `match_recalls` then checks the signals against
+the recalls NHTSA issued.
 """
 
 from collections.abc import Callable, Iterable, Iterator
@@ -29,9 +30,11 @@ HISTORY = 104  # weeks before the tested week: two years, enough for the seasona
 def run_backtest(corpus: Corpus, start: date, end: date) -> Iterator[dict[str, Any]]:
     """Every candidate from the weeks ending on start, start + 7 days, ... up to end.
 
-    A candidate is a cluster-week with at least MIN_COUNT complaints in the last WINDOW weeks;
-    `signal` says whether it fired. Non-signals are kept as the base rate `summarize` compares
-    signals with. `odinos` are the complaints of the last WINDOW weeks, for model years.
+    A candidate is one model year of a cluster, in a week with at least MIN_COUNT complaints in
+    the last WINDOW weeks (a defect often hits a few years, and evals/group_backtest.py found
+    per-year series better than whole ones); `signal` says whether it fired. Non-signals are
+    kept as the base rate `summarize` compares signals with. `odinos` are the complaints of the
+    last WINDOW weeks.
     Yielded one week at a time, after that week is fully scored, so a caller that saves them as
     they come holds only whole weeks after a crash: restart at the week after the last as_of.
     """
@@ -40,28 +43,31 @@ def run_backtest(corpus: Corpus, start: date, end: date) -> Iterator[dict[str, A
         week = []
         recent_from = np.datetime64(as_of - timedelta(weeks=WINDOW), "D")
         for c in build_clusters(corpus, as_of):
-            counts = weekly_counts(c["visible"], as_of, HISTORY + 1)
-            volume = int(counts[-WINDOW:].sum())
-            if volume < MIN_COUNT:  # not even a candidate
-                continue
-            # the 1-week rule (forecast_baseline) was no better than chance in
-            # evals/group_backtest.py; the WINDOW-week sum beats it
-            expected, upper = forecast_window(counts)
             recent = c["visible"] > recent_from  # all <= as_of already
-            week.append(
-                {
-                    "as_of": as_of.isoformat(),
-                    "make": c["make"],
-                    "model": c["model"],
-                    "component": c["component"],
-                    "signal": bool(is_signal(volume, upper)),
-                    "volume": volume,  # complaints in the last WINDOW weeks: what is scored
-                    "expected": expected,
-                    "upper": upper,
-                    "score": float(anomaly_score(volume, upper)),
-                    "odinos": [o for o, r in zip(c["odinos"], recent, strict=True) if r],
-                }
-            )
+            years, volumes = np.unique(c["years"][recent], return_counts=True)
+            for year, volume in zip(years.tolist(), volumes.tolist(), strict=True):
+                if not year or volume < MIN_COUNT:  # unknown year, or not even a candidate
+                    continue
+                mine = c["years"] == year
+                counts = weekly_counts(c["visible"][mine], as_of, HISTORY + 1)
+                # the 1-week rule (forecast_baseline) was no better than chance in
+                # evals/group_backtest.py; the WINDOW-week sum beats it
+                expected, upper = forecast_window(counts)
+                week.append(
+                    {
+                        "as_of": as_of.isoformat(),
+                        "make": c["make"],
+                        "model": c["model"],
+                        "component": c["component"],
+                        "model_year": year,
+                        "signal": bool(is_signal(volume, upper)),
+                        "volume": volume,  # complaints in the last WINDOW weeks: what is scored
+                        "expected": expected,
+                        "upper": upper,
+                        "score": float(anomaly_score(volume, upper)),
+                        "odinos": [o for o, m in zip(c["odinos"], mine & recent, strict=True) if m],
+                    }
+                )
         yield from week
         as_of += timedelta(weeks=1)
 
@@ -78,9 +84,8 @@ def _pairs(
     """Every (signal index, signal, recall row, lead in days) that counts as a match.
 
     A signal matches a recall row with the same make and model, the same canonical component,
-    a model year among the complaints of the signal's own week (`years_of(signal)`; the whole
-    cluster spans too many years), and a report date (`received_date`) 1 day to MAX_LEAD weeks
-    after the signal's as_of.
+    a model year in `years_of(signal)` (the whole cluster spans too many years), and a report
+    date (`received_date`) 1 day to MAX_LEAD weeks after the signal's as_of.
     """
     by_group: dict[tuple[Any, Any, str | None], list[dict[str, Any]]] = {}
     for r in recalls:

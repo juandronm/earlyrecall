@@ -20,7 +20,13 @@ def test_burst_is_flagged_in_its_week_and_never_before(monkeypatch: pytest.Monke
     corpus = Corpus(
         np.array([f"O{i:02d}" for i in range(n)], dtype=object),
         np.zeros((n, EMBED_DIM), dtype=np.float16),
-        {("MAKE", "MODEL", "SERVICE BRAKES"): (np.arange(n, dtype=np.int32), visible)},
+        {
+            ("MAKE", "MODEL", "SERVICE BRAKES"): (
+                np.arange(n, dtype=np.int32),
+                visible,
+                np.full(n, 2020),
+            )
+        },
     )
     monkeypatch.setattr(cluster, "cluster_ids", lambda v: np.zeros(len(v)))  # one cluster
 
@@ -34,6 +40,39 @@ def test_burst_is_flagged_in_its_week_and_never_before(monkeypatch: pytest.Monke
     assert s["expected"] == 8  # one a week for the year before the window
     # only the last 8 weeks' complaints: the burst and the Mondays Nov 22 .. Dec 27
     assert len(s["odinos"]) == 26 and s["volume"] == 26
+
+
+def test_each_model_year_of_a_cluster_is_scored_on_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 2018: six a week, steady; 2020: one a week, then 20 in the last week; 0: unknown year
+    weekly = np.datetime64("2021-01-04") + 7 * np.arange(53)
+    days = {2018: np.repeat(weekly, 6), 2020: np.append(weekly, [weekly[-1]] * 20)}
+    days[0] = np.repeat(weekly, 2)
+    visible = np.concatenate(list(days.values())).astype("datetime64[D]")
+    years = np.repeat(list(days), [len(d) for d in days.values()])
+    order = np.argsort(visible, kind="stable")
+    n = len(visible)
+    corpus = Corpus(
+        np.array([f"O{i:03d}" for i in range(n)], dtype=object),
+        np.zeros((n, EMBED_DIM), dtype=np.float16),
+        {
+            ("MAKE", "MODEL", "SERVICE BRAKES"): (
+                np.arange(n, dtype=np.int32),
+                visible[order],
+                years[order],
+            )
+        },
+    )
+    monkeypatch.setattr(cluster, "cluster_ids", lambda v: np.zeros(len(v)))  # one cluster
+
+    records = list(run_backtest(corpus, date(2022, 1, 3), date(2022, 1, 3)))
+    by_year = {r["model_year"]: r for r in records}
+    assert sorted(by_year) == [2018, 2020]  # the unknown year is not a candidate
+    assert by_year[2020]["signal"] and not by_year[2018]["signal"]
+    assert by_year[2018]["volume"] == 48 and by_year[2020]["volume"] == 28
+    mine = {f"O{i:03d}" for i in range(n) if years[order][i] == 2020}
+    assert len(by_year[2020]["odinos"]) == 28 and set(by_year[2020]["odinos"]) <= mine
 
 
 def _signal(as_of: str, odinos: list[str] | None = None) -> dict[str, object]:

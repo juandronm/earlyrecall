@@ -28,9 +28,11 @@ VECTORS = """
     WHERE embedding IS NOT NULL AND components IS NOT NULL AND odino > %s
     ORDER BY odino"""
 
-# one row per complaint and group; a group's complaint is visible once a row of it is
+# one row per complaint and group; a group's complaint is visible once a row of it is. Its model
+# year is that first row's, so a row published later can't change it
 MEMBERSHIP = """
-    SELECT c.make, c.model, comp, e.odino, min(c.visible_date)
+    SELECT c.make, c.model, comp, e.odino, min(c.visible_date),
+           (array_agg(c.model_year ORDER BY c.visible_date, c.model_year))[1]
     FROM complaint_enrichment e JOIN complaints c USING (odino), unnest(e.components) comp
     WHERE e.embedding IS NOT NULL AND c.make IS NOT NULL AND c.model IS NOT NULL
       AND e.odino > %s
@@ -47,7 +49,8 @@ Group = tuple[str, str, str]  # make, model, component
 class Corpus:
     odinos: np.ndarray  # row -> odino
     vectors: np.ndarray  # row -> embedding (float16, file-backed)
-    groups: dict[Group, tuple[np.ndarray, np.ndarray]]  # -> (rows, visible dates), by date
+    # -> (rows, visible dates, model years; 0 = unknown), by date
+    groups: dict[Group, tuple[np.ndarray, np.ndarray, np.ndarray]]
     # group -> (members seen, cluster id per member) of the last build; members only ever get
     # added as as_of grows, so the same count means the same input and the same clusters
     cache: dict[Group, tuple[int, np.ndarray]] = field(default_factory=dict)
@@ -80,17 +83,18 @@ def load_corpus(conn: psycopg.Connection, start_after: str = "") -> Corpus:
             odinos.append(odino)
     row = {o: i for i, o in enumerate(odinos)}
 
-    members: dict[Group, list[tuple[int, date]]] = {}
-    for make, model, comp, odino, visible in conn.execute(MEMBERSHIP, (start_after,)):
+    members: dict[Group, list[tuple[int, date, int]]] = {}
+    for make, model, comp, odino, visible, year in conn.execute(MEMBERSHIP, (start_after,)):
         if odino in row:  # embedded but not yet labeled complaints are left out
-            members.setdefault((make, model, comp), []).append((row[odino], visible))
+            members.setdefault((make, model, comp), []).append((row[odino], visible, year or 0))
     groups = {}
     for key, pairs in members.items():
         if len(pairs) >= MIN_GROUP:
             pairs.sort(key=lambda p: p[1])
             groups[key] = (
-                np.array([r for r, _ in pairs], dtype=np.int32),
-                np.array([d for _, d in pairs], dtype="datetime64[D]"),
+                np.array([r for r, _, _ in pairs], dtype=np.int32),
+                np.array([d for _, d, _ in pairs], dtype="datetime64[D]"),
+                np.array([y for _, _, y in pairs], dtype=np.int32),
             )
     return Corpus(np.array(odinos, dtype=object), vectors, groups)
 
@@ -110,11 +114,11 @@ def cluster_ids(vectors: np.ndarray) -> np.ndarray:
 
 
 def build_clusters(corpus: Corpus, as_of: date) -> list[dict[str, Any]]:
-    """Every cluster as of `as_of`: make, model, component, member odinos and their visible
-    dates (no labels)."""
+    """Every cluster as of `as_of`: make, model, component, member odinos, their visible
+    dates and model years (no labels)."""
     cutoff = np.datetime64(as_of, "D")
     out, done, t0 = [], 0, time.perf_counter()
-    for key, (rows, visible) in corpus.groups.items():
+    for key, (rows, visible, years) in corpus.groups.items():
         n = int(np.searchsorted(visible, cutoff, side="right"))  # visible is sorted
         if n < MIN_GROUP:
             continue
@@ -138,6 +142,7 @@ def build_clusters(corpus: Corpus, as_of: date) -> list[dict[str, Any]]:
                     component=component,
                     odinos=odinos,
                     visible=visible[:n][mask],
+                    years=years[:n][mask],
                 )
             )
     print(
@@ -178,7 +183,7 @@ def label_clusters(conn: psycopg.Connection, corpus: Corpus, as_of: date) -> lis
         by_group.setdefault((c["make"], c["model"], c["component"]), []).append(c)
     cutoff = np.datetime64(as_of, "D")
     for key, cs in by_group.items():
-        rows, visible = corpus.groups[key]
+        rows, visible, _ = corpus.groups[key]
         group = corpus.odinos[rows[: int(np.searchsorted(visible, cutoff, side="right"))]]
         texts = dict(conn.execute(TEXTS, (group.tolist(),)).fetchall())
         ids = np.full(len(group), -1)
