@@ -42,14 +42,15 @@ def forecast_baseline(counts: np.ndarray) -> tuple[float, float]:
 WINDOW = 8  # weeks summed by forecast_window: pre-recall complaints build up over months
 
 
-def forecast_window(counts: np.ndarray) -> tuple[float, float]:
+def forecast_window(counts: np.ndarray, expected: float | None = None) -> tuple[float, float]:
     """Forecast of the sum of the last WINDOW weeks of `counts` (oldest first): (expected, upper).
 
     Expected is WINDOW times the mean week of the SEASON weeks before the window (fewer when the
-    series is younger; weeks before its first complaint don't count). Complaints are
+    series is younger; weeks before its first complaint don't count), unless another forecaster
+    passes its own `expected`. Complaints are
     overdispersed (variance > mean), so upper is the UPPER_Q quantile of a negative binomial
     with the weekly variance/mean ratio of that history, or of a Poisson when the ratio is <= 1.
-    shortcut: no seasonality (a year's mean); compare with a seasonal or Chronos expected later.
+    shortcut: no seasonality (a year's mean).
     """
     from scipy.stats import nbinom, poisson
 
@@ -57,7 +58,9 @@ def forecast_window(counts: np.ndarray) -> tuple[float, float]:
     if len(history) == 0 or history.sum() == 0:
         return 0.0, 0.0
     mean = float(history.mean())
-    expected = WINDOW * mean
+    expected = WINDOW * mean if expected is None else expected
+    if expected <= 0:
+        return 0.0, 0.0
     ratio = float(history.var(ddof=1)) / mean if len(history) > 1 else 1.0
     if ratio <= 1:
         return expected, float(poisson.ppf(UPPER_Q, expected))
