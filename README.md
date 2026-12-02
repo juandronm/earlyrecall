@@ -93,7 +93,7 @@ Every number in this table is measured, never estimated. A dash means not measur
 
 | Layer | Metric | Ground truth | Result |
 |---|---|---|---|
-| Signal detection (backtest 2019–2024) | Recall@N, median lead time (weeks), false alarms per week, lift over size-matched base rate | NHTSA recall database | Group level, no clustering: 8-week rule per model year lift 1.30 (precision 14.6% vs 11.2%), 8-week rule 1.12, 1-week rule 0.96; median lead 26–28 weeks ([report](evals/reports/group_backtest_2019-01-06_2024-12-29.json)). Cluster backtest: — |
+| Signal detection (backtest 2019–2024) | Recall@N, median lead time (weeks), false alarms per week, lift over size-matched base rate | NHTSA recall database | Group level, no clustering: 8-week rule per model year lift 1.30 (precision 14.6% vs 11.2%), 8-week rule 1.12, 1-week rule 0.96. Chronos-Bolt as the forecast: 1.18 per group (recall 5.0% vs 3.6%, 30 vs 23 false alarms per week), 1.18 per model year (recall 3.1% vs 2.4%, 44 vs 29), so not adopted; median lead 26–30 weeks ([report](evals/reports/group_backtest_2019-01-06_2024-12-29.json)). Cluster backtest: — |
 | Classification | Macro-F1 and cost per 1k complaints: fine-tuned vs zero-shot vs LLM | NHTSA `components` | ModernBERT 0.720 at 3.3 GPU-s, Qwen3-8B 0.532 at 721 GPU-s, bart-mnli 0.488 at 223 GPU-s (table below) |
 | NER | Span F1 (exact match) | 300 hand-labeled complaints | GLiNER-medium zero-shot 0.387 (P 0.756, R 0.260) at 15.0 GPU-s; component 0.573, failure mode 0.039, injury 0.424, driving condition 0.120 |
 | Retrieval | nDCG@10, Recall@20, with and without reranker / ColQwen2 | Recall-to-complaint links | — |

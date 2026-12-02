@@ -34,6 +34,21 @@ def test_defect_in_one_model_year_fires_only_on_its_own_series() -> None:
     assert by_year[(2020,)]["volume"] == 44
 
 
+def test_forecast_sees_only_the_weeks_before_the_window() -> None:
+    series = [(KEY, _days([1] * 100 + [50] * 8), np.full(500, 2020))]  # 50s are the scored window
+    seen: list[np.ndarray] = []
+
+    def forecast(contexts: list[np.ndarray]) -> list[float]:
+        seen.extend(contexts)
+        return [1000.0] * len(contexts)
+
+    (high,) = scan(series, "chronos", AS_OF, AS_OF, forecast)
+    assert len(seen) == 1 and seen[0].max() == 1 and len(seen[0]) == 97
+    assert not high["signal"]  # 400 complaints are under the forecast's 1000
+    (own,) = scan(series, "window", AS_OF, AS_OF)
+    assert own["signal"]
+
+
 def test_unaligned_end_never_counts_days_after_as_of() -> None:
     # 5 complaints on Jan 9 (as_of) and 50 on Jan 10: the scan ends 6 days past the last week
     visible = np.concatenate([_days([5]), np.full(50, np.datetime64("2022-01-10"))])
