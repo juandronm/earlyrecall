@@ -61,8 +61,8 @@ def test_build_sees_only_published_complaints_and_reuses_unchanged_groups(
         np.array([f"O{i:02d}" for i in range(24)], dtype=object),
         vectors,
         {
-            brakes: (shuffled, dates("2022-01-05", 24)),
-            airbags: (np.arange(12, dtype=np.int32), dates("2022-03-01", 12)),
+            brakes: (shuffled, dates("2022-01-05", 24), np.full(24, 2020)),
+            airbags: (np.arange(12, dtype=np.int32), dates("2022-03-01", 12), np.full(12, 2020)),
         },
     )
 
@@ -78,7 +78,7 @@ def test_build_sees_only_published_complaints_and_reuses_unchanged_groups(
     assert sorted(c["component"] for c in april) == ["AIR BAGS"] + ["SERVICE BRAKES"] * 2
     for c in feb + april:  # member dates, ready for weekly counts
         v = c["visible"]
-        assert len(v) == len(c["odinos"]) and (v[1:] >= v[:-1]).all()
+        assert len(v) == len(c["odinos"]) == len(c["years"]) and (v[1:] >= v[:-1]).all()
     assert all((c["visible"] <= np.datetime64("2022-02-01")).all() for c in feb)
 
 
@@ -97,9 +97,9 @@ def test_load_corpus_groups_labeled_complaints_and_labels_clusters(pg: psycopg.C
         for i in range(24)
     ]
     pg.cursor().executemany(
-        """INSERT INTO complaints (cmplid, odino, make, model, description,
+        """INSERT INTO complaints (cmplid, odino, make, model, model_year, description,
                                    received_date, added_date)
-           VALUES (%s, %s, 'TESTMAKE', 'TESTMODEL', %s, %s, %s)""",
+           VALUES (%s, %s, 'TESTMAKE', 'TESTMODEL', 2020, %s, %s, %s)""",
         [(o, o, text, d, d) for o, text, d, _ in rows],
     )
     pg.cursor().executemany(
@@ -111,6 +111,7 @@ def test_load_corpus_groups_labeled_complaints_and_labels_clusters(pg: psycopg.C
         ("TESTMAKE", "TESTMODEL", "SERVICE BRAKES"),
         ("TESTMAKE", "TESTMODEL", "AIR BAGS"),
     }
+    assert all((years == 2020).all() for _, _, years in corpus.groups.values())
 
     feb = label_clusters(pg, corpus, date(2022, 2, 1))
     assert [c["component"] for c in feb] == ["SERVICE BRAKES"]  # airbags not published yet

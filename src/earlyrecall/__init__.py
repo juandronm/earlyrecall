@@ -74,7 +74,8 @@ def main(argv: list[str] | None = None) -> None:
         # files from before candidates were saved hold only signals, and no base rate
         signals = [r for r in records if r.get("signal", True)]
         candidates = records if records and "signal" in records[0] else None
-        odinos = list({o for r in records for o in r["odinos"]})
+        # files from before candidates had a model year: look the years up by complaint
+        odinos = list({o for r in records if "model_year" not in r for o in r["odinos"]})
         with (
             psycopg.connect(Settings().database_url.replace("+psycopg", "", 1)) as conn,
             conn.cursor(row_factory=dict_row) as cur,
@@ -96,8 +97,10 @@ def main(argv: list[str] | None = None) -> None:
                 seen.setdefault(row["odino"], []).append((row["model_year"], row["visible_date"]))
 
         def recent_years(s: dict[str, Any]) -> set[int]:
-            """Model years of the record's complaints visible in its last WINDOW weeks: the same
-            span for signals and candidates, so the base rate is comparable."""
+            """The record's model year; in older files, those of its complaints visible in its
+            last WINDOW weeks."""
+            if "model_year" in s:
+                return {s["model_year"]}
             week_end = date.fromisoformat(s["as_of"])
             return {
                 y
