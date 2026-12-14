@@ -5,7 +5,7 @@ EarlyRecall reads consumer safety complaints from government APIs every day, spo
 faster than expected, and has a team of agents write a **cited safety-signal brief** for each one.
 Every model is **open-weight and self-hosted**, with no closed LLM APIs.
 
-> Status: Phase 1 (data foundation) is done. NHTSA complaints and recalls load into Postgres daily, and every read goes through a leakage-safe as-of layer. Phase 2 (enrichment) is in progress: the component classifier is fine-tuned and measured. Full plan: [docs/PLAN.md](docs/PLAN.md).
+> Status: Phases 1–3 are done. NHTSA complaints and recalls load into Postgres daily through a leakage-safe as-of layer, every complaint is labeled, extracted, embedded and clustered, and the 2019–2024 backtest has its first headline number. Next: investigation agents and retrieval (weeks 7–8). Full plan: [docs/PLAN.md](docs/PLAN.md).
 
 ## Why
 
@@ -93,7 +93,7 @@ Every number in this table is measured, never estimated. A dash means not measur
 
 | Layer | Metric | Ground truth | Result |
 |---|---|---|---|
-| Signal detection (backtest 2019–2024) | Recall@N, median lead time (weeks), false alarms per week, lift over size-matched base rate | NHTSA recall database | Group level, no clustering: 8-week rule per model year lift 1.30 (precision 14.6% vs 11.2%), 8-week rule 1.12, 1-week rule 0.96. Chronos-Bolt as the forecast: 1.18 per group (recall 5.0% vs 3.6%, 30 vs 23 false alarms per week), 1.18 per model year (recall 3.1% vs 2.4%, 44 vs 29). Its raw forecast is biased: 4–6x too low in the sparsest series, too high in most others. Rescaling by series size (fitted on 2015–2018, one-off check) gives 1.14 and 1.03, so no clear gain over the 8-week mean; median lead 26–30 weeks ([report](evals/reports/group_backtest_2019-01-06_2024-12-29.json)). Cluster backtest: — |
+| Signal detection (backtest 2019–2024) | Recall@N, median lead time (weeks), false alarms per week, lift over size-matched base rate | NHTSA recall database | Group level, no clustering: 8-week rule per model year lift 1.30 (precision 14.6% vs 11.2%), 8-week rule 1.12, 1-week rule 0.96. Chronos-Bolt as the forecast: 1.18 per group (recall 5.0% vs 3.6%, 30 vs 23 false alarms per week), 1.18 per model year (recall 3.1% vs 2.4%, 44 vs 29). Its raw forecast is biased: 4–6x too low in the sparsest series, too high in most others. Rescaling by series size (fitted on 2015–2018, one-off check) gives 1.14 and 1.03, so no clear gain over the 8-week mean; median lead 26–30 weeks ([report](evals/reports/group_backtest_2019-01-06_2024-12-29.json)). **Cluster backtest (8-week rule per model year, 313 weeks): lift 1.47 over the size-matched base rate (precision 14.7% vs 9.9%), recall 1.4% of reachable recalls (101 of 7,038; 7.1% of ODI-influenced, 29 of 410), median lead 23 weeks, 13.6 false alarms per week. Sanity set: 1 of 12 (GM brake power assist, 34 weeks early)** ([report](evals/reports/backtest_report_2019-01-06_2024-12-29.json)) |
 | Classification | Macro-F1 and cost per 1k complaints: fine-tuned vs zero-shot vs LLM | NHTSA `components` | ModernBERT 0.720 at 3.3 GPU-s, Qwen3-8B 0.532 at 721 GPU-s, bart-mnli 0.488 at 223 GPU-s (table below) |
 | NER | Span F1 (exact match) | 300 hand-labeled complaints | GLiNER-medium zero-shot 0.387 (P 0.756, R 0.260) at 15.0 GPU-s; component 0.573, failure mode 0.039, injury 0.424, driving condition 0.120 |
 | Retrieval | nDCG@10, Recall@20, with and without reranker / ColQwen2 | Recall-to-complaint links | — |
@@ -160,13 +160,13 @@ Each phase ends with a **Done when** check. A phase is finished only when that c
 
 ### Weeks 5–6: forecasting, anomaly scoring, backtest (first headline number)
 
-- [ ] Weekly complaint counts per cluster, built from the as-of layer
-- [ ] **Forecast** each cluster's expected volume: a seasonal-naive baseline first, then Chronos-Bolt (zero-shot)
-- [ ] **Anomaly score:** how far the complaints of the last 8 weeks are above the forecast's upper quantile (a negative binomial, since complaint counts vary more than Poisson), with at least 5 complaints, so a jump from 2 to 4 complaints doesn't count as a signal. Score above the threshold → signal. A one-week spike test was tried first and was no better than chance: complaints build up over months
-- [ ] **Backtest harness:** step weekly through 2019–2024. Each week, rebuild clusters and forecasts using only data up to that week, and record the signals
-- [ ] **Match signals to recalls:** the same make / model / model year and component, with the signal raised before the recall's report date
-- [ ] Report: recall@N, median lead time in weeks, false alarms per week, and Chronos vs baseline. Each against a **size-matched base rate**: busy groups get more recalls, so a signal only counts as skill if it beats candidates of the same volume (lift > 1)
-- [ ] `evals/group_backtest.py`: the same scoring on whole make/model/component groups, without clustering, to try detectors in minutes
+- [x] Weekly complaint counts per cluster, built from the as-of layer
+- [x] **Forecast** each cluster's expected volume: a seasonal-naive baseline first, then Chronos-Bolt (zero-shot)
+- [x] **Anomaly score:** how far the complaints of the last 8 weeks are above the forecast's upper quantile (a negative binomial, since complaint counts vary more than Poisson), with at least 5 complaints, so a jump from 2 to 4 complaints doesn't count as a signal. Score above the threshold → signal. A one-week spike test was tried first and was no better than chance: complaints build up over months
+- [x] **Backtest harness:** step weekly through 2019–2024. Each week, rebuild clusters and forecasts using only data up to that week, and record the signals
+- [x] **Match signals to recalls:** the same make / model / model year and component, with the signal raised before the recall's report date
+- [x] Report: recall@N, median lead time in weeks, false alarms per week, and Chronos vs baseline. Each against a **size-matched base rate**: busy groups get more recalls, so a signal only counts as skill if it beats candidates of the same volume (lift > 1)
+- [x] `evals/group_backtest.py`: the same scoring on whole make/model/component groups, without clustering, to try detectors in minutes
 - [x] A fixed list of 12 large, well-documented recalls (airbags, brakes, fuel pumps) as a sanity set, reported one by one (`KNOWN_RECALLS` in `backtest.py`)
 
 **Done when:** `uv run earlyrecall backtest` writes a report to `evals/reports/` with the headline numbers, and those numbers go into the Evaluation table.
